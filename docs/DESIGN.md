@@ -1,6 +1,6 @@
 # dsh-tray-bridge 设计
 
-> 版本：0.3.4 · 目标：DSH Desktop 0.3.0（Windows）
+> 版本：0.3.5 · 目标：DSH Desktop 0.3.0（Windows）
 
 ## 1. 解决什么问题
 
@@ -40,8 +40,8 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 ```
 
 - 安装前 `inspectBridge` 的判定顺序：**先看 `app.asar`**（存在即未启用，旧解包目录不算数）。
-- 安装任一步失败都回滚：恢复 `main.js`/CLI、删除本次桥目录、把 `app.asar` 改回原名。
-- `journal.phase`：`pending → killing → installing → launched → verified | failed | unverified`。host 只在相关 phase 且 helper 存活（或更新时间 <15s）时回报「正在启用…」。
+- 安装任一步失败都回滚：恢复 `main.js`/CLI、恢复安装前的桥模块目录（替换前把旧目录改名为 `dsh-tray-bridge.before-dsh-tray-bridge`，失败时删本次新目录并改回）、把 `app.asar` 改回原名；成功后再清理备份目录。`extractAsar` 对条目做 `contentBase+offset+size <= 文件大小` 与 `readSync` 返回字节数校验，截断归档直接抛错回滚而不是零填充。
+- `journal.phase`：`pending → killing → installing → launched → verified | failed | unverified`。host 只在相关 phase、账本更新时间 <30 分钟、且 helper 存活（或更新时间 <15s）时回报「正在启用…」；helper 每次安装重试刷新 `installingAt`，终态清空 `helperPid`。
 
 ### 3.2 停用 / 重新启用（运行时门控）
 
@@ -52,10 +52,10 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 
 ### 3.3 三个托盘动作
 
-- **新建会话**：读 `shell-bridge.json` → 拉起主窗口 → POST `{origin}/api/dsh-tray-bridge/tray/action`（token）→ host 入队 → client `/poll` 取走 → `uiWorkspace.startSession()`。client 首次 poll 只对齐游标不补发历史；`actionReset` 时重对齐。
+- **新建会话**：读 `shell-bridge.json` → 拉起主窗口 → POST `{origin}/api/dsh-tray-bridge/tray/action`（token）→ host 入队 → client `/poll` 取走 → `uiWorkspace.startSession()`。client 首次 poll 带 `&bootstrap=1` 只对齐游标不补发历史（host 该分支只读、不推进交付游标）；host 维护 `lastDeliveredSeq`，多个客户端相同/更旧游标只交付一次指令；`actionReset` 时重对齐。
 - **在浏览器打开 GUI**：
   - `web-service.json` 有效（pid 活 + HTTP 探活）→ 直接 `shell.openExternal(entryUrl)`；
-  - 无活入口 → `launchWebServiceSync()`（WMI `Win32_Process.Create` → wscript → 一次性 launcher）→ 轮询等入口就绪（≤70s）→ 打开；
+  - 无活入口 → `await launchWebService()`（异步 PowerShell，不阻塞主线程；WMI `Win32_Process.Create` → wscript → 一次性 launcher）→ 轮询等入口就绪（≤70s）→ 打开；
   - 启动失败或超时 → 回退桌面宿主 `guiUrl`（`chooseWebEntry` 纯函数选择）。
 - **重启**：`restartIntent.arm()` → `app.quit()`；只有真正走到 `will-quit` 才 `app.relaunch()`。意图 15s 过期，确认框被取消不会把下一次退出变成重启。
 
@@ -73,7 +73,8 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 
 ### 3.5 更新握手
 
-`autoUpdater.quitAndInstall` 前同步调用 `requestGracefulStopSync()`：写 stop 文件等 web 宿主优雅退出（≤5.5s）；仍有残留才 `taskkill /PID /T /F`，按最终存活结果报告 `killedPids` / `remainingPids`，全部消失才清理状态文件。普通退出不碰网页版。
+`autoUpdater.quitAndInstall` 前同步调用 `requestGracefulStopSync()`：先用 `Win32_Process` 校验候选 PID 命令行（launcher 含 `supervisor.mjs`、宿主含 `--profile web`），不匹配视为 PID 复用并清理陈旧状态；查询不可用（三态 `null`）且没有已验证目标时保留状态文件、不发停服也不强杀。随后原子写入 stop 文件（tmp+rename）等 web 宿主优雅退出（宽限次数 `ceil(graceMs/pollMs)`，`graceMs=0` 不等待）；仍有残留才 `taskkill /PID /T /F`，按最终存活结果报告 `killedPids` / `remainingPids`，全部消失才清理状态文件。普通退出不碰网页版。
+- 网页版探活统一用 `bridge/web-service-state.js` 的 `probeHttpUrl`（`node:http`/`node:https`，收到响应头即成功），不受 WHATWG `fetch` 的 6000/10080 等禁用端口限制；托盘按需拉起用异步 PowerShell（`launchWebService`），不阻塞 Electron 主线程；`scripts/web-service.mjs` 的 `open` 用 `rundll32.exe url.dll,FileProtocolHandler` 传参，不经 `cmd.exe`。
 
 ## 4. 状态与数据
 
@@ -111,7 +112,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | `/api/dsh-tray-bridge/state` | GET/HEAD | desktop / web | 默认登录鉴权 + loopback 守卫 |
 | `/api/dsh-tray-bridge/health` | GET/HEAD | desktop | 同上；返回 `{ok,version,hostPid,mainPid}` |
 | `/api/dsh-tray-bridge/enable` | POST | desktop | 同上；`{force?}`。已启用 → `200 {ok:true,already:true}`；活跃任务 → 409 `active-work`；成功 → 202 |
-| `/api/dsh-tray-bridge/poll?afterAction=N` | GET/HEAD | desktop | 同上；返回 `{actions,actionLastSeq,actionReset}` |
+| `/api/dsh-tray-bridge/poll?afterAction=N[&bootstrap=1]` | GET/HEAD | desktop | 同上；返回 `{actions,actionLastSeq,actionReset}`；`lastDeliveredSeq` 保证多客户端单次交付，`bootstrap=1` 只读返回 `actions:[]` 不消费 |
 | `/api/dsh-tray-bridge/tray/action` | POST | desktop | `auth:"anonymous"` + loopback + token；body `{token,action:"new-session"}`；超 4KB → 400 并 `connection: close` |
 | `/api/dsh-tray-bridge/web/shutdown` | POST | web | 默认鉴权 + loopback；`{force?}` |
 
@@ -149,5 +150,5 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 - 非官方托盘 API：DSH 改 `main.js` 尾标、CLI 形状或托盘锚点时安装/挂钩会失败并留日志，需要适配。
 - 只支持 Windows 桌面端。
 - `removeBridge()` 已实现并有单测，但尚未接界面（目前只能停用或手动重装恢复 packed 布局）。
-- 停服兜底按 pid `taskkill`：若进程早已崩溃且 Windows 复用 PID，存在极低概率误杀；状态文件通常会先被 launcher 退出清理。
+- 停服兜底按 pid `taskkill`：0.3.5 起 kill 前已用 `Win32_Process` 校验命令行身份，PID 被复用时不会误杀；查询不可用（`null`）时保留状态文件且不发停服/不强杀，需人工或下次握手处理。
 - web profile 默认不含桌面端其它插件/MCP；两个宿主同写一个 `DSH_HOME`，没有官方多实例锁（设计上互斥）。

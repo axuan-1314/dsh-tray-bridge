@@ -11,7 +11,7 @@
 退出 DeepSeek Harness
 ```
 
-- **版本**：0.3.4（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
+- **版本**：0.3.5（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
 - **适配宿主**：DSH Desktop `>=0.3.0-0 <0.4.0`（Windows）
 - **分发**：私有 GitHub 仓库 · [Release 下载包](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) · DSH 插件市场索引
 - **许可**：MIT（见 [LICENSE](LICENSE)）
@@ -39,8 +39,8 @@
 ### 方式二：下载包安装
 
 1. 打开 [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) 下载：
-   - `dsh-tray-bridge-0.3.4.tgz` —— 可安装的 npm 包（只含运行所需文件）；
-   - `dsh-tray-bridge-0.3.4.zip` —— 完整源码包（含测试与设计文档）。
+   - `dsh-tray-bridge-0.3.5.tgz` —— 可安装的 npm 包（只含运行所需文件）；
+   - `dsh-tray-bridge-0.3.5.zip` —— 完整源码包（含测试与设计文档）。
 2. 在 DSH **插件 → 添加插件** 中填入压缩包路径或本地绝对路径安装。
 
 ### 方式三：本地开发（link）
@@ -75,7 +75,7 @@ link:<本仓库路径>
 
 - 不常驻、不登录自启。只有托盘点「在浏览器打开 GUI」且没有活入口时，才经 WMI/wscript 拉起一次性 launcher（`dsh --profile web`，固定 `http://127.0.0.1:3080`）。
 - 网页版是独立进程：桌面版退出/崩溃不影响正在使用的网页版，桌面版同时运行也不互斥；两者共用同一个 `DSH_HOME`。
-- 关闭浏览器标签**不会**自动停服务。要停就在网页版设置页「托盘桥」点「退出网页版服务」（有活跃任务会先确认），或用 `node scripts/web-service.mjs stop` 兜底。
+- 关闭浏览器标签默认**不会**自动停服务（若开启「页面关闭后自动退出」，所有页面关闭且无活跃任务约 60 秒后会优雅退出）。要停就在网页版设置页「托盘桥」点「退出网页版服务」（有活跃任务会先确认），或用 `node scripts/web-service.mjs stop` 兜底。
 - 可选「页面全关后自动退出」（默认关）：在 `profiles/web/cordis.patch.yml` 覆盖 `dsh-tray-bridge` 的 `config.autoExitWhenPageClosed: true`（或环境变量 `DSH_TRAY_BRIDGE_WEB_AUTO_EXIT=1`）。条件：曾经在线过、连续断连 ≥60 秒、且无活跃任务。
 
 管理命令（一般只用 `install` 和 `status`）：
@@ -86,6 +86,8 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 ```
 
 首次启用网页版前，需要在 `profiles/web/package.json` 挂载本插件（`dependencies["dsh-tray-bridge"] = "link:<本仓>"`，`dsh.profile.bundles` 加 `dsh-tray-bridge`，然后 `pnpm install`），再执行 `web-service.mjs install`。
+
+> 网页版服务已在运行时再次 `install` 会先停掉旧实例、等待旧端口释放，再写入新配置并启动新实例；若新端口被占用或启动器仍在运行会直接报错，不再把旧实例当成成功。
 
 ## 停用、卸载与更新
 
@@ -156,7 +158,7 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 ## 已知边界
 
 - 仍是壳内桥，不是官方托盘 API：DSH 若改变 `main.js` 尾标、CLI 形状或托盘菜单结构，启用会失败并显示原因，需要更新插件适配。
-- 更新握手停网页版超时后会按 pid `taskkill /T /F`；若网页版早已崩溃且 Windows 复用了该 PID，存在误杀边界（状态文件通常已由 launcher 退出清理，概率低）。
+- 更新握手停网页版前会先用 `Win32_Process` 校验 PID 命令行（launcher 含 `supervisor.mjs`、宿主含 `--profile web`）；PID 被复用时按陈旧状态清理，不误杀无关进程。若 PowerShell/WMI 查询不可用（无法验证身份），会保留状态文件、不发停服也不强杀，留给下次握手或人工处理；宽限超时后仍按已验证的 pid `taskkill /T /F`。
 - 启用会强制结束 DSH 主进程（不走官方退出确认），所以有活跃任务时会先二次确认。
 
 ## 开发与测试
