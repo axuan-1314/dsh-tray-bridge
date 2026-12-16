@@ -259,6 +259,37 @@ test("primaryActionVisible：确认区存在时主操作按钮不可见", () => 
   assert.equal(mod.__pure.primaryActionVisible({ confirm: null }, false), false);
 });
 
+test("fetchJson：附带超时 signal 且挂起请求会超时失败；调用方自带 signal 不被覆盖", async () => {
+  const originalFetch = globalThis.fetch;
+  const seenSignals = [];
+  globalThis.fetch = async (path, init) => {
+    seenSignals.push(init?.signal);
+    if (String(path).endsWith("/hang")) {
+      return await new Promise((resolve, reject) => {
+        const signal = init?.signal;
+        if (!signal) {
+          reject(new Error("缺少超时 signal"));
+          return;
+        }
+        signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true });
+      });
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  };
+  try {
+    await assert.rejects(() => mod.__pure.fetchJson("/api/hang", {}, 20), /网络不可达/);
+    assert.ok(seenSignals[0] instanceof AbortSignal, "fetchJson 自动附带 AbortSignal.timeout");
+    assert.equal(seenSignals[0].aborted, true, "短超时后 signal 已中止");
+
+    const controller = new AbortController();
+    const res = await mod.__pure.fetchJson("/api/ok", { signal: controller.signal }, 20);
+    assert.equal(res.ok, true);
+    assert.equal(seenSignals[1], controller.signal, "调用方自带 signal 不被覆盖");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("createActionPoller：首次 bootstrap 对齐游标不补发；之后执行 new-session 并推进游标；reset 重对齐", async () => {
   const bodies = [
     { actionLastSeq: 3, actions: [{ seq: 1, action: "new-session" }], actionReset: false },
@@ -330,6 +361,58 @@ test("createActionPoller：bootstrap 使用 deliveredSeq 对齐，不跳过未�
   assert.equal(poller.snapshot().cursor, 5);
   assert.match(urls[1], /afterAction=3/);
   assert.doesNotMatch(urls[1], /bootstrap=1/);
+  poller.stop();
+});
+
+test("createActionPoller：一次 /poll 挂起超时后释放 inFlight，下一拍继续交付", async () => {
+  const signals = [];
+  let calls = 0;
+  const fetchStub = async (url, init) => {
+    calls += 1;
+    const signal = init?.signal;
+    signals.push(signal);
+    if (calls === 1) {
+      return { ok: true, json: async () => ({ actions: [], actionLastSeq: 0, actionReset: false }) };
+    }
+    if (calls === 2) {
+      return await new Promise((resolve, reject) => {
+        if (!signal) {
+          reject(new Error("缺少超时 signal"));
+          return;
+        }
+        signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true });
+      });
+    }
+    return {
+      ok: true,
+      json: async () => ({ actions: [{ seq: 1, action: "new-session" }], actionLastSeq: 1, actionReset: false }),
+    };
+  };
+  const actions = [];
+  const poller = mod.__pure.createActionPoller({
+    fetch: fetchStub,
+    fetchTimeoutMs: 20,
+    onAction: (a) => actions.push(a),
+  });
+  await poller._tick();
+  assert.equal(poller.snapshot().bootstrapped, true, "第一次成功 bootstrap");
+  assert.equal(calls, 1);
+  assert.ok(signals[0] instanceof AbortSignal, "每次 tick 附带超时 signal");
+
+  const startedAt = Date.now();
+  await poller._tick();
+  assert.equal(calls, 2);
+  assert.ok(signals[1] instanceof AbortSignal, "第二次 tick 也有超时 signal");
+  assert.equal(signals[1].aborted, true, "挂起请求被超时 signal 中止");
+  assert.notEqual(signals[0], signals[1], "每次 tick 生成新的 timeout signal");
+  assert.ok(Date.now() - startedAt < 2000, "未等待默认超时");
+
+  await poller._tick();
+  assert.equal(calls, 3, "超时后 inFlight 已释放，下一拍继续请求");
+  assert.notEqual(signals[1], signals[2]);
+  assert.deepEqual(actions, ["new-session"]);
+  assert.equal(poller.snapshot().cursor, 1);
+  assert.equal(poller.snapshot().stopped, false);
   poller.stop();
 });
 
@@ -455,6 +538,52 @@ test("apply（web profile）：检测到 mode=web 后停止 /poll 定时器", as
     await flush();
     assert.ok(intervalCallbacks.length >= 1, "启动了 /poll 定时器");
     assert.ok(cleared.includes(fakeHandle), "检测到 web mode 后清掉了 /poll 定时器");
+    const pollCount = () => urls.filter((url) => url.includes("/poll")).length;
+    const before = pollCount();
+    for (const fn of intervalCallbacks) fn();
+    await flush();
+    assert.equal(pollCount(), before, "手动触发已捕获的 interval 回调不会再发 /poll");
+    assert.equal(cleanups.length, 1);
+    cleanups[0]();
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+  }
+});
+
+test("apply（web profile，宿主无 slots）：/state 探测到 web 仍停止 /poll 定时器，不注册 settings.section", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const urls = [];
+  const intervalCallbacks = [];
+  const cleared = [];
+  const fakeHandle = { fakeHandle: true };
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    const body = String(url).includes("/state")
+      ? { ok: true, mode: "web", status: "web", activeWork: 0, autoExitWhenPageClosed: true, idleGraceMs: 60000 }
+      : { actions: [], actionLastSeq: 0, actionReset: false };
+    return { ok: true, json: async () => body };
+  };
+  globalThis.setInterval = (fn) => {
+    intervalCallbacks.push(fn);
+    return fakeHandle;
+  };
+  globalThis.clearInterval = (handle) => {
+    cleared.push(handle);
+  };
+  const { ctx, registrations, injected, cleanups } = makeApplyContext();
+  delete ctx.slots;
+  try {
+    mod.apply(ctx);
+    await flush();
+    assert.ok(intervalCallbacks.length >= 1, "启动了 /poll 定时器");
+    assert.ok(urls.some((url) => String(url).endsWith("/state")), "无 slots 时仍探测 /state");
+    assert.ok(cleared.includes(fakeHandle), "无 slots 仍检测到 web mode 后清掉 /poll 定时器");
+    assert.equal(registrations.length, 0, "无 slots 不注册 settings.section");
+    assert.deepEqual(injected, []);
     const pollCount = () => urls.filter((url) => url.includes("/poll")).length;
     const before = pollCount();
     for (const fn of intervalCallbacks) fn();

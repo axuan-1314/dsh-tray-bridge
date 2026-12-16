@@ -15,6 +15,8 @@ window.__ModuleLoader__.load({
     const API_BASE = "/api/dsh-tray-bridge";
     const POLL_INTERVAL_MS = 1000;
     const STATE_REFRESH_MS = 2000;
+    const FETCH_TIMEOUT_MS = 5000;
+    const POLL_TIMEOUT_MS = 5000;
 
     const runtime = { uiWorkspace: null, warned: new Set() };
 
@@ -63,11 +65,15 @@ window.__ModuleLoader__.load({
       return null;
     }
 
-    async function fetchJson(path, init) {
+    async function fetchJson(path, init, timeoutMs = FETCH_TIMEOUT_MS) {
       if (typeof fetch !== "function") throw new Error("宿主无 fetch");
+      let requestInit = init;
+      if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" && !init?.signal) {
+        requestInit = { ...(init ?? {}), signal: AbortSignal.timeout(timeoutMs) };
+      }
       let res;
       try {
-        res = await fetch(path, init);
+        res = await fetch(path, requestInit);
       } catch (error) {
         throw new Error("网络不可达：" + describeError(error));
       }
@@ -108,6 +114,7 @@ window.__ModuleLoader__.load({
       const doFetch = typeof options.fetch === "function" ? options.fetch : fetch;
       const onAction = typeof options.onAction === "function" ? options.onAction : executeAction;
       const intervalMs = Number(options.intervalMs) > 0 ? Number(options.intervalMs) : POLL_INTERVAL_MS;
+      const fetchTimeoutMs = Number(options.fetchTimeoutMs) > 0 ? Number(options.fetchTimeoutMs) : POLL_TIMEOUT_MS;
 
       const state = { cursor: 0, bootstrapped: false, inFlight: false, stopped: false, timer: null };
       let run;
@@ -117,9 +124,13 @@ window.__ModuleLoader__.load({
         state.inFlight = true;
         try {
           const bootstrapQuery = state.bootstrapped ? "" : "&bootstrap=1";
+          const requestInit = { cache: "no-store" };
+          if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+            requestInit.signal = AbortSignal.timeout(fetchTimeoutMs);
+          }
           const res = await doFetch(
             API_BASE + "/poll?afterAction=" + encodeURIComponent(String(state.cursor)) + bootstrapQuery,
-            { cache: "no-store" },
+            requestInit,
           );
           if (state.stopped) return;
           if (res === null || typeof res !== "object") return;
@@ -816,11 +827,12 @@ window.__ModuleLoader__.load({
         logWarn("清理钩子注册失败：" + describeError(error));
       }
 
+      let register = null;
       try {
         if (ctx?.slots === undefined || typeof ctx.slots.inject !== "function") {
           logWarn("宿主未提供 slots，插件页引导未注册。");
         } else {
-          const register = (slot, options, component) => {
+          register = (slot, options, component) => {
             try {
               ctx.slots.inject(slot, () => {
                 try {
@@ -839,22 +851,24 @@ window.__ModuleLoader__.load({
           register("plugins.bundle.activation", { name: "plugins.bundle.activation", key: "dsh-tray-bridge" }, ActivationEntry);
           register("plugins.detail.badge", { name: "plugins.detail.badge", id: "dsh-tray-bridge.badge" }, DetailBadgeEntry);
           register("plugins.detail.section", { name: "plugins.detail.section", id: "dsh-tray-bridge.section" }, DetailSectionEntry);
-
-          // 仅 web profile（按需网页版服务）保留「托盘桥」设置页：查看服务状态并「退出网页版服务」。
-          void fetchJson(API_BASE + "/state", { cache: "no-store" })
-            .then((res) => {
-              if (disposed || !res.ok || !isWebModeState(res.body)) return;
-              // web profile 不需要消费桌面托盘的 new-session 指令：停掉 /poll 定时器。
-              poller.stop();
-              register("settings.section", { name: "settings.section", id: "dsh-tray-bridge", order: 16, label: () => "托盘桥" }, WebServiceSection);
-            })
-            .catch((error) => {
-              logWarn("检测运行模式失败，未注册网页版服务设置页：" + describeError(error));
-            });
         }
       } catch (error) {
         logWarn("插件页插槽注册失败：" + describeError(error));
       }
+
+      // 运行模式探测与 slots 可用性解耦：无论 slots 是否存在都探测 /state；
+      // web profile 不需要消费桌面托盘的 new-session 指令，探测到 web 后一律停掉 /poll 定时器；
+      // 仅 slots 可用时才追加注册「托盘桥」设置页（查看服务状态并「退出网页版服务」）。
+      void fetchJson(API_BASE + "/state", { cache: "no-store" })
+        .then((res) => {
+          if (disposed || !res.ok || !isWebModeState(res.body)) return;
+          poller.stop();
+          if (register === null) return;
+          register("settings.section", { name: "settings.section", id: "dsh-tray-bridge", order: 16, label: () => "托盘桥" }, WebServiceSection);
+        })
+        .catch((error) => {
+          logWarn("检测运行模式失败，未注册网页版服务设置页：" + describeError(error));
+        });
     }
 
     return {
