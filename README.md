@@ -11,7 +11,7 @@
 退出 DeepSeek Harness
 ```
 
-- **版本**：0.3.5（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
+- **版本**：0.3.6（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
 - **适配宿主**：DSH Desktop `>=0.3.0-0 <0.4.0`（Windows）
 - **分发**：私有 GitHub 仓库 · [Release 下载包](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) · DSH 插件市场索引
 - **许可**：MIT（见 [LICENSE](LICENSE)）
@@ -39,8 +39,8 @@
 ### 方式二：下载包安装
 
 1. 打开 [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) 下载：
-   - `dsh-tray-bridge-0.3.5.tgz` —— 可安装的 npm 包（只含运行所需文件）；
-   - `dsh-tray-bridge-0.3.5.zip` —— 完整源码包（含测试与设计文档）。
+   - `dsh-tray-bridge-0.3.6.tgz` —— 可安装的 npm 包（含运行所需文件与必要文档，不含测试与开发材料）；
+   - `dsh-tray-bridge-0.3.6.zip` —— 完整源码包（含测试与设计文档）。
 2. 在 DSH **插件 → 添加插件** 中填入压缩包路径或本地绝对路径安装。
 
 ### 方式三：本地开发（link）
@@ -67,9 +67,9 @@ link:<本仓库路径>
 
 ## 三个动作
 
-- **新建会话**：拉起 DSH 主窗口 → host 入队 → client 调 `uiWorkspace.startSession()`。
-- **在浏览器打开 GUI**：优先打开已运行的网页版入口（pid 活 + HTTP 探活）；没有活入口就按需拉起一次网页版，最多等 70 秒；启动失败回退桌面宿主入口。
-- **重启 DeepSeek Harness**：走官方 `app.quit()`；只有退出真正发生（`will-quit`）时才 `app.relaunch()`，取消确认不会把下一次退出变成重启。
+- **新建会话**：拉起 DSH 主窗口 → host 入队 → client 调 `uiWorkspace.startSession()`。client 首次 `/poll` 带 `bootstrap=1` 对齐服务端返回的已交付游标 `deliveredSeq`，未交付指令不丢；主窗口焦点获取失败时直接提示，不把请求入队。
+- **在浏览器打开 GUI**：优先打开已运行的网页版入口（pid 活 + HTTP 探活）。已存在的网页版 pid 活着但探活超时，会在 3 秒宽限内重试且不重复拉起；宽限后仍无响应不重复启动、回退桌面入口。没有活入口时按需拉起一次网页版：启动器 15 秒未出现或提前退出会快速失败，整体最多等约 70 秒；快速双击只执行一次。启动失败或超时回退桌面宿主入口。
+- **重启 DeepSeek Harness**：走官方 `app.quit()`；只有退出真正发生（`will-quit`）时才 `app.relaunch()`。取消确认后点官方「退出」不会误重启（菜单退出在官方点击前先撤销重启意图）。
 
 ## 按需网页版服务
 
@@ -100,8 +100,8 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 | 状态 | 含义 |
 |---|---|
 | 未启用 | `app.asar` 生效（刚安装或被 DSH 更新覆盖），或解包目录里没有桥标记 |
-| 已启用 | `resources/app/lib/dsh-tray-bridge/` 模块与当前插件包一致，`main.js` 带标记，宿主插件活跃 |
-| 需要重新启用 | 插件升级过，安装副本与当前版本不一致 |
+| 已启用 | 宿主插件活跃，`main.js` 片段精确匹配，`resources/app/lib/dsh-tray-bridge/` 的 10 个模块与当前插件包逐字节一致，且两处 CLI 补丁完好 |
+| 需要重新启用 | 插件升级过导致安装副本与当前版本不一致，或 CLI 补丁被还原/缺失、`main.js` 片段形状不可识别、桥模块缺失或内容漂移 |
 | 上次启用失败 | `journal.json` 记录了失败原因（锚点变化、文件占用等） |
 | 正在启用… | helper 正在运行（`journal.json` 在 pending/killing/installing/launched 且 helper 仍活） |
 | 找不到安装 | 找不到 DSH 桌面版安装目录 |
@@ -111,12 +111,12 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 - 本地 HTTP 路由只接受 loopback（检查 remoteAddress、Host、Origin、`sec-fetch-site`）；`/tray/action` 额外校验每次启动随机生成的 token。
 - 状态文件写入用户目录 `<DSH_HOME>/tray-bridge/`（权限 0600）；不包含凭据（`web-service.json` 的入口 token 只在本机使用，日志中打码）。
 - 不联网、无遥测、不收集使用数据。网页版服务只监听 `127.0.0.1`。
-- 安装器只修改 DSH 安装目录内的 `resources/app`、`main.js` 与两处 CLI 启动路径，改动前先写 `.before-dsh-tray-bridge` 备份；失败自动回滚。
+- 安装器只修改 DSH 安装目录内的 `resources/app`、`main.js` 与两处 CLI 启动路径，改动前先写 `.before-dsh-tray-bridge` 备份，改动均为原子写（同目录临时文件 + rename）；重装时先撤下 `main.js` 的 import，再替换模块、补 CLI，最后才写回带 import 的 `main.js`；失败自动回滚。`inspectBridge` 会检查 `main.js` 片段形状与两处 CLI 补丁是否完好；解包 asar 时校验头部边界与条目路径。
 
 ## 原理（简版）
 
-- 插件跑在 host 子进程里，拿不到 `electron.Tray`。安装器把 `resources/app.asar` 完整解包到 `resources/app`（归档改名 `app.asar.before-dsh-tray-bridge`），在 `resources/app/lib/main.js` 尾部 `export {};` 前插入 `import "./dsh-tray-bridge/plugin.js";`，并把 `bridge/` 模块复制到 `resources/app/lib/dsh-tray-bridge/`；两处硬编码 `app.asar` 的 CLI 也会打补丁（按 `app` 目录优先）。
-- 启用需要退出 DSH：host 写 `request.json` 并 spawn 脱离进程树的 helper；helper 等旧主进程/host 退出 → 安装（遇文件锁退避重试）→ 拉起新 DSH → 等 `bridge.log` 的 `bridge module imported` 心跳后写 verified。失败也会把 DSH 拉起并写 failed 账本。
+- 插件跑在 host 子进程里，拿不到 `electron.Tray`。安装器把 `resources/app.asar` 完整解包到 `resources/app`（归档改名 `app.asar.before-dsh-tray-bridge`），在 `resources/app/lib/main.js` 尾部 `export {};` 前插入 `import "./dsh-tray-bridge/plugin.js";`，并把 `bridge/` 模块复制到 `resources/app/lib/dsh-tray-bridge/`；两处硬编码 `app.asar` 的 CLI 也会打补丁（按 `app` 目录优先）。安装顺序固定为：先原子写无 import 的 base `main.js` → 替换模块目录 → 原子补 CLI → 最后原子写回带 import 的 `main.js`。
+- 启用需要退出 DSH：host 写 `request.json` 并 spawn 脱离进程树的 helper；helper 等旧主进程/host 退出 → 安装（遇文件锁退避重试）→ 拉起新 DSH → 等 `bridge.log` 的 `bridge module imported` 心跳后写 verified。拉起未返回有效 PID 直接判 failed；拉起后新进程提前退出则提前判 unverified。失败也会把 DSH 拉起并写 failed 账本。
 - 壳内桥在 `Tray.prototype.setContextMenu` 上挂钩，只接管官方托盘菜单并在副本上插入三项；停用插件后轮询发现 `shell-bridge.json` 消失就把官方原件设回。
 - 失败隔离：桥的任何异常只写 `bridge.log` 或弹一次警示框，不让壳崩。
 
@@ -133,7 +133,7 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 | `request.json` / `journal.json` | 启用请求与 helper 账本（`pending → killing → installing → launched → verified/failed`） |
 | `web-service.json` | 按需网页版入口 `{origin,entryUrl,host,port,pid,supervisorPid?,startedAt,updatedAt}`（含 token，仅用户可读） |
 | `web-service-stop.json` | 更新握手停服请求 `{force,requestedAt}`（壳内桥写，web 宿主插件消费并删除） |
-| `web-service-config.json`、`web-service-launch.vbs` | 网页版配置与隐藏启动器（`web-service.mjs install` 生成） |
+| `web-service-config.json`、`web-service-launch.vbs` | 网页版配置与隐藏启动器（UTF-16 LE + BOM，`web-service.mjs install` 生成） |
 | `web-service-supervisor.json`、`web-service.log` | launcher pid 文件与服务日志（token 打码，256 KiB 封顶） |
 
 ## 常见问题
@@ -145,7 +145,7 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 更新覆盖了壳内桥，回「插件 → 托盘桥」详情页重新启用一次。
 
 **点「在浏览器打开 GUI」没反应或等很久？**
-首次会按需启动网页版（最多 ~70 秒，会有「正在启动网页版服务…」通知）；超时会回退桌面宿主入口并弹出原因。可查看 `web-service.log` 与 `bridge.log`。
+首次会按需启动网页版（最多 ~70 秒，会有「正在启动网页版服务…」通知）；启动器 15 秒未出现或提前退出会提前失败；超时会回退桌面宿主入口并弹出原因。已有网页版短暂无响应时只给 3 秒宽限重试、不会重复启动。可查看 `web-service.log` 与 `bridge.log`。
 
 **网页版关掉浏览器页面后还在运行？**
 这是设计行为（宿主里可能仍有任务）。到网页版设置页「托盘桥」点「退出网页版服务」，或运行 `node scripts/web-service.mjs stop`。
@@ -164,8 +164,10 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 ## 开发与测试
 
 ```bash
-node --test "test/*.test.mjs"
-node scripts/check.mjs
+npm test                            # 先跑 scripts/check.mjs 自检，再跑全部测试
+node scripts/check.mjs              # 仅语法 + JSON 自检
+node --test "test/*.test.mjs"       # 仅全部测试
+node --test "test/client.test.mjs"  # 单个测试文件
 ```
 
 发布新版本时：更新 `package.json` 版本号与 `CHANGELOG.md`，提交并打 tag `vX.Y.Z`，用 `npm pack` 生成 `.tgz`、`git archive` 生成 `.zip`，上传到 GitHub Release，并更新根目录 `index.json` 的 `versions`（`source.commit` 指向已包含该版本的提交）。

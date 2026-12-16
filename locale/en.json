@@ -2,6 +2,6 @@
   "meta": {
     "title": "Tray bridge",
     "description": "Adds three items to the official DeepSeek Harness tray menu: New Session, Open GUI in Browser, and Restart DeepSeek Harness (no extra tray icon). Enable or re-enable the in-app bridge from the Tray bridge plugin page; after a DSH update resets it, enable it again with one click.",
-    "detail": "docs/DETAIL.md"
+    "detail": "docs/DETAIL.en.md"
   }
 }

@@ -1,3 +1,7 @@
 node_modules/
 *.tgz
 .DS_Store
+.cache/
+docs/examples/
+docs/ACCEPTANCE.md
+docs/superpowers/

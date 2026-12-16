@@ -1,6 +1,6 @@
 # dsh-tray-bridge 设计
 
-> 版本：0.3.5 · 目标：DSH Desktop 0.3.0（Windows）
+> 版本：0.3.6 · 目标：DSH Desktop 0.3.0（Windows）
 
 ## 1. 解决什么问题
 
@@ -35,35 +35,41 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
   → host /enable：检查活跃任务(非 force 时 409) → 写 request.json + journal(pending)
   → spawn 脱离进程树的 helper
   → helper：等旧 main/host 退出（必要时 taskkill /PID，不带 /T）
-  → 安装（解包 asar → 归档改名 → 补 main.js/CLI → 复制模块；文件锁退避重试）
+  → 安装（解包 asar → 归档改名 → 先原子写无 import 的 base main.js → 替换模块目录 → 原子补 CLI → 最后原子写回带 import 的 main.js；文件锁退避重试）
   → 拉起 DSH → 等 bridge.log 出现新心跳 → journal verified（失败则 failed，并尽量拉起 DSH）
 ```
 
-- 安装前 `inspectBridge` 的判定顺序：**先看 `app.asar`**（存在即未启用，旧解包目录不算数）。
-- 安装任一步失败都回滚：恢复 `main.js`/CLI、恢复安装前的桥模块目录（替换前把旧目录改名为 `dsh-tray-bridge.before-dsh-tray-bridge`，失败时删本次新目录并改回）、把 `app.asar` 改回原名；成功后再清理备份目录。`extractAsar` 对条目做 `contentBase+offset+size <= 文件大小` 与 `readSync` 返回字节数校验，截断归档直接抛错回滚而不是零填充。
-- `journal.phase`：`pending → killing → installing → launched → verified | failed | unverified`。host 只在相关 phase、账本更新时间 <30 分钟、且 helper 存活（或更新时间 <15s）时回报「正在启用…」；helper 每次安装重试刷新 `installingAt`，终态清空 `helperPid`。
+- 安装前 `inspectBridge` 的判定顺序：**先看 `app.asar`**（存在即未启用，旧解包目录不算数）；解包目录存在桥标记时，还会校验 `main.js` 片段精确匹配、10 个桥模块与插件包逐字节一致、两处 CLI 补丁完好（见 §4）。
+- 安装严格顺序与原子写：`main.js` 的 base（无 import，且写备份前断言不含本桥 marker）先原子写入 → 模块目录替换 → 两处 CLI 补丁原子写（先写 `.before-dsh-tray-bridge` 备份）→ 最后原子写回带 import 的 `main.js`（均为同目录临时文件 + rename）。中途崩溃/断电时 `main.js` 最多是不带 import 的官方原样，DSH 仍能正常启动。
+- `main.js` 严格匹配：marker 在但片段不是逐字匹配（`removeBridgeSnippet` 失败）时 `insertBridgeSnippet` 返回 error，`installBridge` 在写任何备份前直接拒绝，不猜测重写。
+- 安装任一步失败都回滚：恢复 `main.js`/CLI、恢复安装前的桥模块目录（替换前把旧目录改名为 `dsh-tray-bridge.before-dsh-tray-bridge`，失败时删本次新目录并改回）、把 `app.asar` 改回原名；成功后再清理备份目录。`removeBridge` 仅在备份存在、可读且不含 marker 时恢复备份，否则精确切掉当前片段。
+- `extractAsar` 加固：`readAsarHeader` 校验文件大小、`headerSize`（≥8、≤ `fileSize-8`、≤ 64 MiB）、`jsonLength`、两次 `readSync` 不短读与 JSON 根为对象，截断/损坏归档抛错回滚而不是零填充；条目路径经 `resolveSafeEntryPath` 拒绝空段、`.`/`..`、反斜杠、冒号/盘符与逃出目标目录的绝对路径（unpacked 源路径同样校验）。
+- `journal.phase`：`pending → killing → installing → launched → verified | failed | unverified`。host 只在相关 phase、账本更新时间 <30 分钟、且 helper 存活（或更新时间 <15s）时回报「正在启用…」；helper 每次安装重试刷新 `installingAt`，终态清空 `helperPid`。拉起 DSH 未返回有效 PID（非正整数）直接 failed；心跳等待传入 `isAlive(launchedPid)`，新进程提前退出时立刻结束等待并写 unverified（消息指明进程已退出），不再空等超时。
 
 ### 3.2 停用 / 重新启用（运行时门控）
 
 - 真值：`shell-bridge.json` 存在且 `hostPid` 活着。
 - 停用插件 → host effect 清理删除状态文件 → 壳内桥 750ms 轮询发现不活跃 → 把官方原件菜单设回（两项）。
 - 重新启用插件 → host 重新写状态文件 → 轮询用官方菜单模板重建副本并插入三项。
+- host 启动期有界重试：webServer/loader 就绪前立即尝试发布状态，之后每 500ms 重试、最多 30s，直到桥运行且已鉴权 `guiUrl` 写入；重试期间同类写盘失败告警只记首次，截止时汇总 warn 一次。
 - Electron `Menu` 没有删除 API，所以永远保留官方传入的 `stockMenu` 原件，只在副本上插入。
 
 ### 3.3 三个托盘动作
 
-- **新建会话**：读 `shell-bridge.json` → 拉起主窗口 → POST `{origin}/api/dsh-tray-bridge/tray/action`（token）→ host 入队 → client `/poll` 取走 → `uiWorkspace.startSession()`。client 首次 poll 带 `&bootstrap=1` 只对齐游标不补发历史（host 该分支只读、不推进交付游标）；host 维护 `lastDeliveredSeq`，多个客户端相同/更旧游标只交付一次指令；`actionReset` 时重对齐。
+- **新建会话**：读 `shell-bridge.json` → 拉起主窗口 → POST `{origin}/api/dsh-tray-bridge/tray/action`（token）→ host 入队 → client `/poll` 取走 → `uiWorkspace.startSession()`。主窗口焦点获取失败时提示并直接返回，不 POST 入队。client 首次 poll 带 `&bootstrap=1`：host 该分支只读、不推进交付游标，响应含 `deliveredSeq`（当前已交付游标）；client 优先把游标对齐到 `deliveredSeq`（旧宿主无该字段时回退 `actionLastSeq`），未交付指令在下一次普通 poll 交付、不会被跳过；host 维护 `lastDeliveredSeq`，多个客户端相同/更旧游标只交付一次指令；`actionReset` 时重对齐。
 - **在浏览器打开 GUI**：
-  - `web-service.json` 有效（pid 活 + HTTP 探活）→ 直接 `shell.openExternal(entryUrl)`；
-  - 无活入口 → `await launchWebService()`（异步 PowerShell，不阻塞主线程；WMI `Win32_Process.Create` → wscript → 一次性 launcher）→ 轮询等入口就绪（≤70s）→ 打开；
+  - 入口三态（`inspectWebServiceState`）：`live`（pid 活 + HTTP 探活有应答）→ 直接 `shell.openExternal(entryUrl)`；`absent`/`dead`（无有效状态文件或 pid 已死）→ 按需拉起；`unreachable`（pid 活但探活失败/超时）→ 用 `waitForExistingWebServiceEntry` 在 3 秒宽限内每 500ms 重试（不直接重复拉起）；宽限内变 live 则打开，仍无响应则**不重复拉起**、回退桌面宿主入口（桌面也没有时提示原因）；
+  - 无活入口 → `await launchWebService()`（异步 PowerShell，异常被捕获，不阻塞主线程；WMI `Win32_Process.Create` → wscript → 一次性 launcher）→ `waitForWebServiceReady` 等入口就绪：整体超时 70s；从未见到存活的 supervisor（`web-service-supervisor.json` 的 pid）超过 15s 以「启动器未运行」提前失败；见过 supervisor 后其退出/消失则再读一次入口，仍无则提前以「启动器已退出」失败 → 打开；
+  - 整个动作单飞（`openBrowserInFlight`）：快速双击复用同一 Promise，只走一次流程、只 `shell.openExternal` 一次；
   - 启动失败或超时 → 回退桌面宿主 `guiUrl`（`chooseWebEntry` 纯函数选择）。
-- **重启**：`restartIntent.arm()` → `app.quit()`；只有真正走到 `will-quit` 才 `app.relaunch()`。意图 15s 过期，确认框被取消不会把下一次退出变成重启。
+- **重启**：`restartIntent.arm()` → `app.quit()`；只有真正走到 `will-quit` 才 `app.relaunch()`。意图 15s 过期；`decorateTrayMenu` 用 `wrapOfficialQuitClick` 包装官方退出菜单项（幂等），点击时先同步 `restartIntent.disarm()`（不触发 `onExpire`，异常吞掉不阻断退出），所以取消确认后再点官方「退出」就是退出，不会把下一次退出变成重启；包装失败只记日志，不影响已插入的三项。
 
 失败隔离：托盘动作同步/异步异常都写 `bridge.log` 并弹一次警示框；壳内所有钩子都用 try/catch 包住，不让壳崩。
 
 ### 3.4 按需网页版服务
 
 - launcher 只 spawn `dsh --profile web --no-open --host 127.0.0.1 --port 3080`，把日志写到 `web-service.log`（token 打码，256 KiB 封顶）；宿主退出后 launcher 退出，不自动重启、不登录自启。
+- `web-service.mjs install` 生成的 `web-service-launch.vbs` 用 UTF-16 LE + BOM（FF FE）编码，兼容非 ASCII 路径（Windows Script Host 不识别无 BOM 的 UTF-8，会乱码静默失败）。
 - web profile 的宿主插件写 `web-service.json`（含 `origin/entryUrl/pid/supervisorPid/startedAt`），并注册：
   - `GET /api/dsh-tray-bridge/state`：`{ok,mode:"web",status:"web",version,hostPid,pid,origin,activeWork,liveClient,autoExitWhenPageClosed,idleGraceMs,installRoot}`
   - `POST /api/dsh-tray-bridge/web/shutdown`：`{force?}`；有活跃任务且非 force → 409；成功 → 200 `{ok:true,stopping:true}` 并调官方 `appExit(0)`；`appExit` 不可用 → 500 `{ok:false,error:"exit-unavailable"}`（不锁死，可重试）。
@@ -84,8 +90,8 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 |---|---|---|
 | `absent` | 有 `app.asar`，或解包目录无桥标记 | 未启用 |
 | `legacy` | 只有旧 `dsh-cds` 标记（启用时会被剥离） | 未启用 |
-| `installed` | 无 `app.asar`，`main.js` 有标记，10 个桥模块与插件包逐字节一致 | 已启用 |
-| `outdated` | 有标记但模块缺失/内容不一致 | 需要重新启用（文案区分版本升级 / 同版本内容不一致） |
+| `installed` | 无 `app.asar`，`main.js` 带标记且片段精确匹配，10 个桥模块与插件包逐字节一致，两处 CLI 补丁均为 `already` | 已启用 |
+| `outdated` | 有标记但 `main.js` 片段形状不可识别（`driftedSnippet`）、模块缺失/内容不一致（`missingModules`/`driftedModules`）、或 CLI 补丁缺失/被还原（`driftedCli`：`dsh launcher` / `dsh runtime resolution`） | 需要重新启用（文案区分版本升级 / 同版本内容不一致） |
 | `unrecognized` | 不认识安装目录 / 读文件失败 | 找不到安装 |
 
 桌面 `/state` 返回：`{ok,status,enabled,installState,installDetail,installedVersion,legacy,layout,pending,phase,message,activeWork,canEnable,version,installRoot,hostPid,mainPid,journalUpdatedAt}`。`installedVersion` 来自安装副本的 `installed.json`，旧安装没有该文件时为 `null`。
@@ -112,7 +118,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | `/api/dsh-tray-bridge/state` | GET/HEAD | desktop / web | 默认登录鉴权 + loopback 守卫 |
 | `/api/dsh-tray-bridge/health` | GET/HEAD | desktop | 同上；返回 `{ok,version,hostPid,mainPid}` |
 | `/api/dsh-tray-bridge/enable` | POST | desktop | 同上；`{force?}`。已启用 → `200 {ok:true,already:true}`；活跃任务 → 409 `active-work`；成功 → 202 |
-| `/api/dsh-tray-bridge/poll?afterAction=N[&bootstrap=1]` | GET/HEAD | desktop | 同上；返回 `{actions,actionLastSeq,actionReset}`；`lastDeliveredSeq` 保证多客户端单次交付，`bootstrap=1` 只读返回 `actions:[]` 不消费 |
+| `/api/dsh-tray-bridge/poll?afterAction=N[&bootstrap=1]` | GET/HEAD | desktop | 同上；普通返回 `{actions,actionLastSeq,actionReset}`；`lastDeliveredSeq` 保证多客户端单次交付，`bootstrap=1` 只读返回 `{actions:[],actionLastSeq,deliveredSeq,actionReset:false}`、不推进交付游标 |
 | `/api/dsh-tray-bridge/tray/action` | POST | desktop | `auth:"anonymous"` + loopback + token；body `{token,action:"new-session"}`；超 4KB → 400 并 `connection: close` |
 | `/api/dsh-tray-bridge/web/shutdown` | POST | web | 默认鉴权 + loopback；`{force?}` |
 
@@ -124,14 +130,17 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
   - `plugins.bundle.activation`（key `dsh-tray-bridge`）：打开插件开关后若壳内桥非 active，弹引导弹窗，可一键启用（409 时二次确认）。
   - `plugins.detail.badge`（id `dsh-tray-bridge.badge`）：详情页标题旁真实状态徽章。
   - `plugins.detail.section`（id `dsh-tray-bridge.section`）：作用说明 + 状态 + 启用/重新启用按钮。
-- **web profile**：`apply` 拉一次 `/state`，`mode === "web"` 才追加注册 `settings.section`（网页版设置页）；清理先于响应返回则不注册。
+- **web profile**：`apply` 的 `/state` 模式探测与 `slots` 可用性解耦——无论 slots 是否存在都探测一次；`mode === "web"` 一律 `poller.stop()`；仅 slots 可用且未清理时追加注册 `settings.section`（网页版设置页）。
+- 请求超时：`fetchJson` 默认 5s（`AbortSignal.timeout`，不可用时不附；调用方自带 signal 不覆盖）；`/poll` 每拍新建 signal（默认 5s，可由 `fetchTimeoutMs` 覆写），超时/失败释放 `inFlight` 后下一拍继续。
+- bootstrap 游标：`createActionPoller` 首次 tick 带 `bootstrap=1`，优先对齐响应 `deliveredSeq`（旧宿主缺失/非法时回退 `actionLastSeq`），只增不减。
 - 徽章与详情区块共用 `createBridgeStore` 的单次轮询与同一份快照；启用成功后立即同步为 pending，停服后保持 stopping。
 - 纯逻辑（`interpretActionResponse`、`markEnablePending`、`markWebStopping`、`createBridgeStore` 等）都在 `__pure` 导出，`node --test` 直接覆盖。
 
 ## 7. 失败与回滚要点
 
 - 安装器不改官方 `app.asar` 字节：先完整解包，再改名备份；失败时改名还原。
-- helper 的失败路径会写 `journal`（failed/unverified），并尽量拉起官方 DSH，不把用户留在关着的状态。
+- 重装先原子撤下 `main.js` 的 import 再动模块/CLI，最后才写回带 import 的 `main.js`；任何中途失败/中断都不会留下悬空 import。`main.js` 备份写前断言不含 marker，`removeBridge` 遇到缺失/被污染的备份改为精确切片段而不是恢复坏文件。
+- helper 的失败路径会写 `journal`（failed/unverified），并尽量拉起官方 DSH，不把用户留在关着的状态；拉起未返回有效 PID 直接 failed，心跳等待期间新进程退出则提前 unverified。
 - 账本写入失败只记日志，不影响启用结论，也不会重复拉起 DSH。
 - 壳内桥所有日志/清理/钩子都遵守“不影响宿主”：`bridge.log` 格式化与 I/O 失败被吞，日志对象提供 `log/warn/error`。
 - CLI 两处补丁若已是旧 `dsh-cds` / `dsh-builtin-browser` 的同语义补丁，直接沿用不叠改。
@@ -140,14 +149,16 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 ## 8. 实现约束与注意事项
 
 - **helper 的 Electron Node 模式带 ASAR 补丁**：spawn helper 必须设 `ELECTRON_RUN_AS_NODE=1` + `ELECTRON_NO_ASAR=1`，否则读 `app.asar` 报 ENOENT；重新拉起 DSH 时两个变量都要剥掉。
-- **asar header 兼容**：0.3.0-rc.2 的 `offset` 是数字字符串，`extractAsar` 用 `Number(offset)` 校验。
+- **asar header 兼容与校验**：0.3.0-rc.2 的 `offset` 是数字字符串，`extractAsar` 用 `Number(offset)` 校验；0.3.6 起 `readAsarHeader` 先校验文件大小、`headerSize`（≤ `min(fileSize-8, 64 MiB)`）、`jsonLength` 与两次短读，条目路径拒绝 `..`/反斜杠/冒号/绝对路径。
 - **WMI 启动**：DSH 工具命令在 `KILL_ON_JOB_CLOSE` Job 里，普通 spawn 的后代会被连带杀死；启动 launcher 必须经 `Invoke-CimMethod Win32_Process.Create` 创建 wscript。
+- **VBS 启动器编码**：`web-service-launch.vbs` 必须写 UTF-16 LE + BOM（WSH 不识别无 BOM 的 UTF-8，中文用户名/目录会乱码静默失败）。
 - **HTTP 请求体**：tray/action 限 4KB；超限断读必须回 `connection: close`，否则脏字节污染 keep-alive。
 - **DSH 更新覆盖**：新 `app.asar` 回归后，旧解包目录是惰性目录；`inspectBridge` 必须先看 `app.asar`。
 
 ## 9. 已知边界与后续
 
 - 非官方托盘 API：DSH 改 `main.js` 尾标、CLI 形状或托盘锚点时安装/挂钩会失败并留日志，需要适配。
+- 仅识别本插件逐字片段：`main.js` 带 marker 但片段被改动/损坏时判 `outdated` 并拒绝自动重装，需人工检查或恢复官方 `main.js`。
 - 只支持 Windows 桌面端。
 - `removeBridge()` 已实现并有单测，但尚未接界面（目前只能停用或手动重装恢复 packed 布局）。
 - 停服兜底按 pid `taskkill`：0.3.5 起 kill 前已用 `Win32_Process` 校验命令行身份，PID 被复用时不会误杀；查询不可用（`null`）时保留状态文件且不发停服/不强杀，需人工或下次握手处理。
