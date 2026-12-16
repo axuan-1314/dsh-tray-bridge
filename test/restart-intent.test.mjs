@@ -118,3 +118,45 @@ test("⑥ windowMs 非法回退缺省；RESTART_INTENT_WINDOW_MS 钉 15s", () =>
   clock.advance(1);
   assert.equal(intent.isPending(), false);
 });
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 2026-12-17 核心缺陷 C1：用户点「重启」但取消官方确认后，意图在窗口内仍残留；
+// 此时点官方「退出」会被 will-quit 的 consume() 变成重启。disarm() 提供同步取消口。
+// ═══════════════════════════════════════════════════════════════════════════════
+
+test("⑦ disarm：取消重启意图并清定时器，不触发 onExpire；空闲态返回 false 不建定时器", () => {
+  const clock = fakeClock();
+  const { intent, expiredCount } = makeIntent(clock, 1000);
+
+  assert.equal(intent.disarm(), false, "未武装时 disarm 返回 false");
+  assert.equal(clock.pendingCount(), 0, "空闲态 disarm 不创建定时器");
+
+  intent.arm();
+  assert.equal(intent.isPending(), true);
+  assert.equal(clock.pendingCount(), 1);
+  assert.equal(intent.disarm(), true, "返回取消前的 pending 布尔值");
+  assert.equal(intent.isPending(), false, "disarm 立即取消 pending");
+  assert.equal(intent.consume(), false, "disarm 后 consume=false");
+  assert.equal(clock.pendingCount(), 0, "disarm 清掉定时器");
+  clock.advance(1000);
+  assert.equal(expiredCount(), 0, "disarm 不触发 onExpire");
+
+  intent.arm();
+  assert.equal(intent.isPending(), true, "disarm 后再次 arm 正常工作");
+  assert.equal(clock.pendingCount(), 1);
+  clock.advance(1000);
+  assert.equal(intent.isPending(), false);
+  assert.equal(expiredCount(), 1, "再次 arm 正常到期触发 onExpire 恰好一次");
+});
+
+test("⑧ disarm 后 consume=false：取消后马上点官方退出不会变成重启", () => {
+  const clock = fakeClock();
+  const { intent, expiredCount } = makeIntent(clock, 1000);
+  intent.arm(); // 点「重启」：只武装意图，等官方确认
+  intent.disarm(); // 确认被取消（或点官方退出时 beforeQuit 同步 disarm）
+  assert.equal(intent.isPending(), false);
+  assert.equal(intent.consume(), false, "残留意图已消：will-quit 不得把「退出」变成「重启」");
+  clock.advance(1000);
+  assert.equal(expiredCount(), 0, "disarm 路径不触发 onExpire");
+  assert.equal(clock.pendingCount(), 0, "无悬挂定时器");
+});

@@ -13,6 +13,7 @@ import {
   labelsFor,
   looksLikeShellTrayMenu,
   planTrayDecoration,
+  wrapOfficialQuitClick,
 } from "../bridge/menu.js";
 
 const ZH_TRAY = [
@@ -153,4 +154,88 @@ test("⑩ looksLikeShellTrayMenu：任一项含品牌串即疑似（miss 日志�
   assert.equal(looksLikeShellTrayMenu([{ label: "x" }, { label: "y" }]), false);
   assert.equal(looksLikeShellTrayMenu(null), false);
   assert.equal(looksLikeShellTrayMenu(undefined), false);
+});
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// 2026-12-17 核心缺陷 C1：取消重启后残留意图会把下一次官方「退出」变成「重启」。
+// 包装官方菜单末项（退出）的 click：点击时先同步 beforeQuit()（disarm），再走原 click。
+// ═══════════════════════════════════════════════════════════════════════════════
+
+test("⑪ wrapOfficialQuitClick：只包装末项，先调 beforeQuit 再调原 click（this/参数/返回值保持）", () => {
+  const events = [];
+  const openClick = () => events.push("open");
+  const receiver = { name: "menu-item-receiver" };
+  const argA = { name: "menu-item" };
+  const argB = { name: "browser-window" };
+  const quitItem = {
+    label: "退出 DeepSeek Harness",
+    click(...args) {
+      events.push(["quit", this, ...args]);
+      return "done";
+    },
+  };
+  const items = [
+    { label: "打开 DeepSeek Harness", click: openClick },
+    { type: "separator" },
+    quitItem,
+  ];
+
+  assert.equal(wrapOfficialQuitClick(items, () => events.push("before")), true);
+
+  const result = quitItem.click.call(receiver, argA, argB);
+  assert.equal(result, "done", "原 click 的返回值原样返回");
+  assert.equal(events[0], "before", "先调 beforeQuit");
+  assert.deepEqual(events[1], ["quit", receiver, argA, argB], "原 click 收到原 this 与全部参数");
+  assert.equal(events.length, 2);
+
+  assert.equal(items[0].click, openClick, "首项 click 未被包装");
+  assert.equal(items[1].click, undefined, "分隔线未被包装");
+  assert.equal(quitItem.label, "退出 DeepSeek Harness", "item 样式不变");
+  assert.deepEqual(Object.keys(quitItem).sort(), ["click", "label"], "幂等标记不可枚举，item 可枚举形状不变");
+});
+
+test("⑫ wrapOfficialQuitClick：末项无 click 也调用 beforeQuit；非数组/空数组→false；重复包装幂等", () => {
+  // 末项原本没有 click：仍先调 beforeQuit，返回 undefined
+  const events = [];
+  const noClickItems = [{ label: "打开 DeepSeek Harness" }, { type: "separator" }, { label: "退出 DeepSeek Harness" }];
+  assert.equal(wrapOfficialQuitClick(noClickItems, () => events.push("before")), true);
+  assert.equal(typeof noClickItems[2].click, "function");
+  assert.equal(noClickItems[2].click(), undefined, "原本没有 click：返回 undefined");
+  assert.deepEqual(events, ["before"]);
+
+  // 非法输入一律 false 且不抛
+  assert.equal(wrapOfficialQuitClick(null, () => {}), false);
+  assert.equal(wrapOfficialQuitClick(undefined, () => {}), false);
+  assert.equal(wrapOfficialQuitClick("not-an-array", () => {}), false);
+  assert.equal(wrapOfficialQuitClick({}, () => {}), false, "无 length 的普通对象");
+  assert.equal(wrapOfficialQuitClick([], () => {}), false, "空数组");
+  assert.equal(wrapOfficialQuitClick([null], () => {}), false, "末项 null");
+  assert.equal(wrapOfficialQuitClick([{ label: "open" }, 1], () => {}), false, "末项非对象");
+
+  // 类数组也可用
+  const arrayLikeItem = { label: "Quit DeepSeek Harness" };
+  const arrayLike = { length: 1, 0: arrayLikeItem };
+  assert.equal(wrapOfficialQuitClick(arrayLike, () => {}), true, "类数组支持");
+  assert.equal(typeof arrayLikeItem.click, "function");
+
+  // 幂等：同一 item 二次包装返回 false，点击时 beforeQuit 只调一次
+  const calls = [];
+  const quitItem = { label: "退出 DeepSeek Harness", click() { calls.push("quit"); } };
+  const items = [{ label: "打开 DeepSeek Harness" }, { type: "separator" }, quitItem];
+  assert.equal(wrapOfficialQuitClick(items, () => calls.push("before")), true);
+  assert.equal(wrapOfficialQuitClick(items, () => calls.push("before-again")), false, "重复包装返回 false");
+  quitItem.click();
+  assert.deepEqual(calls, ["before", "quit"], "只包装一次：beforeQuit 只调一次，二次 beforeQuit 不生效");
+});
+
+test("⑬ wrapOfficialQuitClick：beforeQuit 抛错被吞掉，原 click 仍执行并保持返回值", () => {
+  const quitItem = { label: "退出 DeepSeek Harness", click: (a) => "quit:" + a };
+  const items = [{ label: "打开 DeepSeek Harness" }, { type: "separator" }, quitItem];
+  assert.equal(
+    wrapOfficialQuitClick(items, () => {
+      throw new Error("disarm 意外失败");
+    }),
+    true,
+  );
+  assert.equal(quitItem.click("x"), "quit:x", "beforeQuit 异常不得阻断官方退出");
 });

@@ -102,3 +102,59 @@ export function planTrayDecoration(items) {
   if (already) return null;
   return { insertAt: 1, items: buildTrayItems(items[0].label) };
 }
+
+/** 幂等标记：挂在已包装的官方退出 MenuItem 上（不可枚举，不改变 item 可枚举形状）。 */
+const QUIT_WRAP_MARKER = "__dshTrayBridgeQuitWrap";
+
+/**
+ * 包装官方菜单末项（模板恒为「退出」）的 click（2026-12-17 C1）：
+ * 点击时先同步调用 beforeQuit()（异常吞掉，绝不阻断退出），再以原 this / 参数调用
+ * 原 click 并原样返回其结果；原本没有 click 则调用 beforeQuit 后返回 undefined。
+ *
+ * 为什么：点「重启」后取消官方确认弹窗，意图在窗口内仍残留；此时点官方「退出」，
+ * will-quit 的 consume() 会把「退出」变成「重启」。本包装在退出入口同步 disarm()。
+ *
+ * 幂等：同一 item 重复包装直接返回 false（不重复包一层，点击时 beforeQuit 只调一次）。
+ * 返回是否本次完成包装；非数组/类数组、空数组、末项非对象一律 false 且不抛。
+ */
+export function wrapOfficialQuitClick(items, beforeQuit) {
+  if (items === null || typeof items !== "object") return false;
+  const length = items.length;
+  if (typeof length !== "number" || !Number.isInteger(length) || length < 1) return false;
+  const last = items[length - 1];
+  if (last === null || typeof last !== "object") return false;
+  if (last[QUIT_WRAP_MARKER] === true) return false;
+
+  const before = typeof beforeQuit === "function" ? beforeQuit : null;
+  const originalClick = typeof last.click === "function" ? last.click : null;
+
+  const wrapped = function (...args) {
+    if (before !== null) {
+      try {
+        before();
+      } catch {
+        /* beforeQuit 失败不得阻断官方退出动作 */
+      }
+    }
+    if (originalClick === null) return undefined;
+    return originalClick.apply(this, args);
+  };
+
+  try {
+    Object.defineProperty(last, QUIT_WRAP_MARKER, {
+      value: true,
+      enumerable: false,
+      configurable: true,
+      writable: false,
+    });
+    last.click = wrapped;
+  } catch {
+    try {
+      delete last[QUIT_WRAP_MARKER];
+    } catch {
+      /* 回滚失败也不再抛 */
+    }
+    return false;
+  }
+  return true;
+}

@@ -28,7 +28,13 @@ import { createRequire } from "node:module";
 import { app, BrowserWindow, Menu, MenuItem, Notification, Tray, dialog, session, shell } from "electron";
 
 import { createBridgeLog } from "./bridge-log.js";
-import { TRAY_MENU_ID_PREFIX, isShellTrayMenu, looksLikeShellTrayMenu, planTrayDecoration } from "./menu.js";
+import {
+  TRAY_MENU_ID_PREFIX,
+  isShellTrayMenu,
+  looksLikeShellTrayMenu,
+  planTrayDecoration,
+  wrapOfficialQuitClick,
+} from "./menu.js";
 import { APP_USER_MODEL_ID, installRuntimeHooks } from "./runtime.js";
 import { createRestartIntent } from "./restart-intent.js";
 import { parseShellState, shellStatePath } from "./state.js";
@@ -373,6 +379,18 @@ function decorateTrayMenu(menu) {
       }),
     );
   });
+  // C1：插入后末项仍是官方「退出」。在官方退出 click 前同步 disarm 残留的重启意图，
+  // 否则取消重启后 15s 窗口内点「退出」会经 will-quit 变成重启。包装失败不影响已插三项。
+  try {
+    const wrapped = wrapOfficialQuitClick(menu.items, () => {
+      restartIntent.disarm();
+    });
+    if (!wrapped) {
+      bridgeLog.error(LOG_PREFIX + " official quit item not wrapped; a cancelled restart may still re-fire on the next quit");
+    }
+  } catch (error) {
+    bridgeLog.error(LOG_PREFIX + " official quit click wrap failed", error);
+  }
   bridgeLog.log(LOG_PREFIX + " official tray menu extended with 3 items");
 }
 
