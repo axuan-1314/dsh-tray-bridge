@@ -282,6 +282,57 @@ test("tray/action 与 /poll 端到端：token 鉴权 → 入队 → 游标取走
   assert.deepEqual(thirdSecond.json.actions, []);
 });
 
+test("poll bootstrap 对齐已交付游标：不跳过已入队未交付的 new-session；新客户端对齐 deliveredSeq 不重复消费", async (t) => {
+  const dshHome = tmp(t);
+  const installRoot = makeInstallRoot(t);
+  const { ctx, routes, cleanups } = makeCtx();
+  apply(ctx, {}, { dshHome, installRoot, hostPid: 111, mainPid: 222, log: { info() {}, warn() {}, error() {}, debug() {} } });
+  t.after(() => {
+    for (const dispose of cleanups) if (typeof dispose === "function") dispose();
+  });
+  const state = JSON.parse(readFileSync(shellStateFilePath(dshHome), "utf8"));
+  const postAction = async () => {
+    const res = await callRoute(
+      routes.get(API_PREFIX + "/tray/action"),
+      request({ method: "POST", url: API_PREFIX + "/tray/action", body: { token: state.token, action: "new-session" } }),
+    );
+    assert.equal(res.status, 200);
+  };
+  const poll = (query) => callRoute(routes.get(API_PREFIX + "/poll"), request({ url: API_PREFIX + "/poll" + query }));
+
+  // 没有任何客户端先领取：seq=1 已入队但未交付。
+  await postAction();
+  const bootstrap0 = await poll("?afterAction=0&bootstrap=1");
+  assert.equal(bootstrap0.status, 200);
+  assert.deepEqual(bootstrap0.json, { actions: [], actionLastSeq: 1, deliveredSeq: 0, actionReset: false });
+
+  // 普通 /poll 交付 seq=1，不跳过它。
+  const first = await poll("?afterAction=0");
+  assert.deepEqual(first.json.actions, [{ seq: 1, action: "new-session" }]);
+  assert.equal(first.json.actionLastSeq, 1);
+  assert.equal(first.json.deliveredSeq, undefined, "普通 /poll 响应不新增 deliveredSeq 字段");
+
+  // 已交付后，bootstrap（即使 afterAction=0）对齐到 deliveredSeq=1，不再重复消费。
+  const bootstrap1 = await poll("?afterAction=0&bootstrap=1");
+  assert.deepEqual(bootstrap1.json, { actions: [], actionLastSeq: 1, deliveredSeq: 1, actionReset: false });
+
+  // seq=2 入队未交付：bootstrap 仍报 deliveredSeq=1、actionLastSeq=2。
+  await postAction();
+  const bootstrap2 = await poll("?afterAction=0&bootstrap=1");
+  assert.deepEqual(bootstrap2.json, { actions: [], actionLastSeq: 2, deliveredSeq: 1, actionReset: false });
+
+  // 新客户端按 deliveredSeq=1 的下一次普通 tick 拿到 seq=2。
+  const second = await poll("?afterAction=1");
+  assert.deepEqual(second.json.actions, [{ seq: 2, action: "new-session" }]);
+  assert.equal(second.json.actionLastSeq, 2);
+  const bootstrap3 = await poll("?afterAction=0&bootstrap=1");
+  assert.equal(bootstrap3.json.deliveredSeq, 2);
+
+  // 普通 poll 再拉不重复交付。
+  const again = await poll("?afterAction=1");
+  assert.deepEqual(again.json.actions, []);
+});
+
 test("enable：无活跃任务 → 202、写 request/pending、spawn helper；状态变 pending", async (t) => {
   const dshHome = tmp(t);
   const installRoot = makeInstallRoot(t);

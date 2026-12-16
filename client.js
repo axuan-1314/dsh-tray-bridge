@@ -135,7 +135,10 @@ window.__ModuleLoader__.load({
           if (!Number.isInteger(last) || last < 0) last = 0;
           if (!state.bootstrapped) {
             state.bootstrapped = true;
-            if (last > state.cursor) state.cursor = last;
+            // 优先对齐服务端已交付游标 deliveredSeq（避免跳过已入队未交付指令）；旧宿主无此字段时回退 actionLastSeq。
+            const delivered = body.deliveredSeq;
+            const target = Number.isInteger(delivered) && delivered >= 0 ? delivered : last;
+            if (target > state.cursor) state.cursor = target;
             return;
           }
           if (body.actionReset === true) {

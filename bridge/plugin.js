@@ -178,7 +178,15 @@ async function handleNewSession() {
     );
     return;
   }
-  focusPrimaryWindow();
+  if (!focusPrimaryWindow()) {
+    notifyUnavailable(
+      text(
+        "主窗口不可用，新建会话请求未入队。",
+        "primary window unavailable; new-session request was not queued.",
+      ),
+    );
+    return;
+  }
   try {
     await postAction(state, "new-session");
   } catch (error) {

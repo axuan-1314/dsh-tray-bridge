@@ -298,6 +298,41 @@ test("createActionPoller：首次 bootstrap 对齐游标不补发；之后执行
   assert.equal(poller.snapshot().stopped, true);
 });
 
+test("createActionPoller：bootstrap 使用 deliveredSeq 对齐，不跳过未交付指令", async () => {
+  const bodies = [
+    { actions: [], actionLastSeq: 5, deliveredSeq: 3, actionReset: false },
+    {
+      actions: [
+        { seq: 4, action: "new-session" },
+        { seq: 5, action: "new-session" },
+      ],
+      actionLastSeq: 5,
+      actionReset: false,
+    },
+  ];
+  const urls = [];
+  let i = 0;
+  const fetchStub = async (url) => {
+    urls.push(url);
+    const body = bodies[i] ?? bodies[bodies.length - 1];
+    i += 1;
+    return { ok: true, json: async () => body };
+  };
+  const actions = [];
+  const poller = mod.__pure.createActionPoller({ fetch: fetchStub, onAction: (a) => actions.push(a) });
+  await poller._tick();
+  assert.equal(actions.length, 0, "bootstrap 不补发");
+  assert.equal(poller.snapshot().cursor, 3, "bootstrap 对齐 deliveredSeq 而非 actionLastSeq");
+  assert.match(urls[0], /[?&]bootstrap=1/);
+
+  await poller._tick();
+  assert.deepEqual(actions, ["new-session", "new-session"], "未交付的 seq=4/5 都要交付");
+  assert.equal(poller.snapshot().cursor, 5);
+  assert.match(urls[1], /afterAction=3/);
+  assert.doesNotMatch(urls[1], /bootstrap=1/);
+  poller.stop();
+});
+
 test("executeAction：new-session → uiWorkspace.startSession(undefined)；未知动作忽略", () => {
   let calls = 0;
   mod.__runtime.uiWorkspace = { startSession: (arg) => { calls += 1; assert.equal(arg, undefined); } };
