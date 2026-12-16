@@ -45,8 +45,10 @@ function makeCtx(options = {}) {
   const agents = options.agents ?? [];
   const jobs = options.jobs ?? [];
   const origin = options.origin ?? "http://127.0.0.1:43210";
+  let currentOrigin = origin;
+  let entryEnabled = options.entryEnabled !== false;
   const webServer = {
-    getOrigin: () => origin,
+    getOrigin: () => currentOrigin,
     register(route) {
       routes.set(route.path, route);
       return () => routes.delete(route.path);
@@ -63,7 +65,7 @@ function makeCtx(options = {}) {
       return undefined;
     },
     emit(_target, event, baseUrl, entries) {
-      if (event === "webserver/entry-url") entries.push({ url: baseUrl + "/?token=entry-token" });
+      if (event === "webserver/entry-url" && entryEnabled) entries.push({ url: baseUrl + "/?token=entry-token" });
     },
     inject(_names, callback) {
       callback({
@@ -75,7 +77,55 @@ function makeCtx(options = {}) {
       });
     },
   };
-  return { ctx, routes, cleanups, logger, origin };
+  return {
+    ctx,
+    routes,
+    cleanups,
+    logger,
+    origin,
+    setOrigin(next) {
+      currentOrigin = next;
+    },
+    setEntryEnabled(enabled) {
+      entryEnabled = enabled !== false;
+    },
+  };
+}
+
+function makeLog() {
+  const entries = { debug: [], info: [], warn: [], error: [] };
+  const log = {};
+  for (const level of Object.keys(entries)) {
+    log[level] = (message, error) => entries[level].push({ message, error });
+  }
+  return { log, entries };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(predicate, timeoutMs = 500) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    let ok = false;
+    try {
+      ok = await predicate();
+    } catch {
+      ok = false;
+    }
+    if (ok) return;
+    if (Date.now() >= deadline) {
+      assert.fail(`条件未在 ${timeoutMs}ms 内满足`);
+    }
+    await sleep(10);
+  }
+}
+
+function disposeAll(cleanups) {
+  for (const dispose of cleanups.splice(0)) {
+    if (typeof dispose === "function") dispose();
+  }
 }
 
 function makeResponse() {
@@ -331,6 +381,161 @@ test("poll bootstrap 对齐已交付游标：不跳过已入队未交付的 new-
   // 普通 poll 再拉不重复交付。
   const again = await poll("?afterAction=1");
   assert.deepEqual(again.json.actions, []);
+});
+
+test("apply：webServer origin 延迟就绪 → 重试后发布 shell-bridge.json", async (t) => {
+  const dshHome = tmp(t);
+  const installRoot = makeInstallRoot(t);
+  const fake = makeCtx({ origin: "" });
+  const { log } = makeLog();
+  apply(fake.ctx, {}, {
+    dshHome,
+    installRoot,
+    hostPid: 111,
+    mainPid: 222,
+    retryIntervalMs: 10,
+    retryTimeoutMs: 200,
+    log,
+  });
+  t.after(() => disposeAll(fake.cleanups));
+
+  const statePath = shellStateFilePath(dshHome);
+  assert.equal(existsSync(statePath), false, "origin 为空时不应写状态文件");
+
+  fake.setOrigin("http://127.0.0.1:43210");
+  await waitFor(() => existsSync(statePath), 500);
+
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(state.origin, "http://127.0.0.1:43210");
+  assert.equal(state.hostPid, 111);
+  assert.equal(typeof state.token, "string");
+  assert.ok(state.token.length >= 32, "token 应为非空随机串");
+  assert.match(state.guiUrl, /\?token=entry-token/);
+
+  const action = await callRoute(
+    fake.routes.get(API_PREFIX + "/tray/action"),
+    request({ method: "POST", url: API_PREFIX + "/tray/action", body: { token: state.token, action: "new-session" } }),
+  );
+  assert.equal(action.status, 200);
+  assert.deepEqual(action.json, { ok: true });
+});
+
+test("apply：entry-url 晚到 → 重试把 shell-bridge.json.guiUrl 更新为已鉴权 URL", async (t) => {
+  const dshHome = tmp(t);
+  const installRoot = makeInstallRoot(t);
+  const fake = makeCtx({ entryEnabled: false });
+  const { log } = makeLog();
+  apply(fake.ctx, {}, {
+    dshHome,
+    installRoot,
+    hostPid: 111,
+    mainPid: 222,
+    retryIntervalMs: 10,
+    retryTimeoutMs: 200,
+    log,
+  });
+  t.after(() => disposeAll(fake.cleanups));
+
+  const statePath = shellStateFilePath(dshHome);
+  assert.ok(existsSync(statePath), "origin 立刻可用应写出状态文件");
+  const initial = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(initial.origin, "http://127.0.0.1:43210");
+  assert.equal(initial.guiUrl, initial.origin, "entry-url 未就绪时 guiUrl 回落裸 origin");
+
+  fake.setEntryEnabled(true);
+  await waitFor(() => {
+    const current = JSON.parse(readFileSync(statePath, "utf8"));
+    return typeof current.guiUrl === "string" && current.guiUrl.includes("token=entry-token");
+  }, 500);
+
+  const updated = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(updated.token, initial.token, "只更新 guiUrl，token 不变");
+  assert.equal(updated.origin, initial.origin);
+  assert.equal(updated.guiUrl, "http://127.0.0.1:43210/?token=entry-token");
+});
+
+test("apply：重试有界且 dispose 清理（origin 始终为空）", async (t) => {
+  const dshHome = tmp(t);
+  const installRoot = makeInstallRoot(t);
+  const fake = makeCtx({ origin: "" });
+  const { log } = makeLog();
+  apply(fake.ctx, {}, {
+    dshHome,
+    installRoot,
+    hostPid: 111,
+    mainPid: 222,
+    retryIntervalMs: 10,
+    retryTimeoutMs: 200,
+    log,
+  });
+
+  const statePath = shellStateFilePath(dshHome);
+  assert.equal(existsSync(statePath), false);
+  // 立即执行 disposer：此后即使 origin 就绪也不应再重试写文件。
+  disposeAll(fake.cleanups);
+  fake.setOrigin("http://127.0.0.1:43210");
+  await sleep(60); // > retryIntervalMs * 3
+
+  assert.equal(existsSync(statePath), false, "dispose 后重试定时器不得再写状态文件");
+});
+
+test("apply：origin 非空但存储不可写 → 写入失败 warn 仅首次与截止各一次", async (t) => {
+  const dshHome = tmp(t);
+  const installRoot = makeInstallRoot(t);
+  // 用同名文件占住 tray-bridge 目录，使 shell-bridge.json 写盘失败（origin 仍非空）。
+  writeFileSync(join(dshHome, "tray-bridge"), "not a directory");
+  const fake = makeCtx();
+  const { log, entries } = makeLog();
+  apply(fake.ctx, {}, {
+    dshHome,
+    installRoot,
+    hostPid: 111,
+    mainPid: 222,
+    retryIntervalMs: 10,
+    retryTimeoutMs: 80,
+    log,
+  });
+  t.after(() => disposeAll(fake.cleanups));
+
+  const statePath = shellStateFilePath(dshHome);
+  assert.equal(existsSync(statePath), false);
+  assert.equal(entries.warn.length, 1, "首次写盘失败只 warn 一次");
+  assert.match(String(entries.warn[0].message), /写入失败/);
+  await waitFor(() => entries.warn.length >= 2, 500);
+  assert.equal(entries.warn.length, 2, "重试期间不得每拍重复桥写入失败 warn（首次 + 截止共 2 条）");
+  assert.equal(entries.error.length, 0);
+  assert.match(String(entries.warn[1].message), /超时/);
+  assert.equal(existsSync(statePath), false);
+});
+
+test("apply：origin 始终为空 → 到 retryTimeoutMs 截止后停止重试并只告警不重复输出", async (t) => {
+  const dshHome = tmp(t);
+  const installRoot = makeInstallRoot(t);
+  const fake = makeCtx({ origin: "" });
+  const { log, entries } = makeLog();
+  apply(fake.ctx, {}, {
+    dshHome,
+    installRoot,
+    hostPid: 111,
+    mainPid: 222,
+    retryIntervalMs: 10,
+    retryTimeoutMs: 80,
+    log,
+  });
+  t.after(() => disposeAll(fake.cleanups));
+
+  const statePath = shellStateFilePath(dshHome);
+  assert.equal(existsSync(statePath), false);
+  assert.equal(entries.warn.length, 1, "首次尝试失败只 warn 一次");
+  await waitFor(() => entries.warn.length >= 2, 500);
+  assert.equal(entries.warn.length, 2, "首次失败与截止各 warn 一次，重试期间不重复输出");
+  assert.equal(entries.error.length, 0);
+
+  // 截止后即使 origin 就绪也不再重试。
+  fake.setOrigin("http://127.0.0.1:43210");
+  await sleep(60); // > retryIntervalMs * 3
+  assert.equal(existsSync(statePath), false, "超过 retryTimeoutMs 后不得继续轮询");
+  assert.equal(entries.warn.length, 2);
 });
 
 test("enable：无活跃任务 → 202、写 request/pending、spawn helper；状态变 pending", async (t) => {
