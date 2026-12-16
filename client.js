@@ -258,8 +258,11 @@ window.__ModuleLoader__.load({
       return "未启用。点击下面的按钮后，DSH 会退出、安装托盘桥、再自动打开。";
     }
 
-    /** outdated 的说明：有已装副本版本时区分「版本升级」与「同版本内容不一致」。 */
+    /** outdated 的说明：优先用宿主 installDetail（CLI 补丁缺失、片段不可识别等精确原因）；否则区分「版本升级」与「同版本内容不一致」。 */
     function outdatedReason(snap) {
+      if (typeof snap?.installDetail === "string" && snap.installDetail.trim() !== "") {
+        return snap.installDetail;
+      }
       const installed = typeof snap?.installedVersion === "string" && snap.installedVersion.length > 0 ? snap.installedVersion : null;
       const current = typeof snap?.version === "string" && snap.version.length > 0 ? snap.version : null;
       if (installed !== null && current !== null && installed === current) {
@@ -743,7 +746,7 @@ window.__ModuleLoader__.load({
       if (shouldHideDesktopSlots(control.snap)) return null;
       const snap = control.snap;
       const status = snap?.status;
-      const canEnable = snap !== null && (status === "inactive" || status === "outdated" || status === "failed");
+      const canEnable = snap !== null && snap.canEnable !== false && (status === "inactive" || status === "outdated" || status === "failed");
 
       return h("div", { className: "dtb-root", "data-dtb-detail-section": "dsh-tray-bridge" },
         h(StyleTag, null),

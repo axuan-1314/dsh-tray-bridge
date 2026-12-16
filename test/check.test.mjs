@@ -28,13 +28,13 @@ test("check.mjs：跳过 docs/examples 与 .cache，只校验有效源码与 JSO
   mkdirSync(join(fixture, ".cache"), { recursive: true });
   writeFileSync(join(fixture, ".cache", "bad.js"), "function ( {", "utf8");
 
-  const pass = spawnSync(process.execPath, [fixtureScript], { encoding: "utf8" });
+  const pass = spawnSync(process.execPath, [fixtureScript], { encoding: "utf8", timeout: 8000 });
   assert.equal(pass.status, 0, pass.stderr || pass.stdout);
   assert.match(pass.stdout, /^check OK: 4 files \(2 B manifest\)\s*$/m);
 
   // 真实仓库文件出现非法 JSON 时必须失败。
   writeFileSync(join(fixture, "lib", "bad.json"), "{broken", "utf8");
-  const fail = spawnSync(process.execPath, [fixtureScript], { encoding: "utf8" });
+  const fail = spawnSync(process.execPath, [fixtureScript], { encoding: "utf8", timeout: 8000 });
   assert.equal(fail.status, 1);
   assert.match(fail.stderr + fail.stdout, /JSON FAIL: lib[\\/]bad\.json/);
 });

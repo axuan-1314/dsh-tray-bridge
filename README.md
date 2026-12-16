@@ -87,6 +87,8 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 
 首次启用网页版前，需要在 `profiles/web/package.json` 挂载本插件（`dependencies["dsh-tray-bridge"] = "link:<本仓>"`，`dsh.profile.bundles` 加 `dsh-tray-bridge`，然后 `pnpm install`），再执行 `web-service.mjs install`。
 
+> 启动器 `web-service-launch.vbs` 只在执行 `web-service.mjs install` 时重新生成；从旧版本升级到 0.3.6 后需重新运行一次 `install`，才会得到 UTF-16 LE + BOM 编码的新启动器（修复非 ASCII 路径下乱码）。
+
 > 网页版服务已在运行时再次 `install` 会先停掉旧实例、等待旧端口释放，再写入新配置并启动新实例；若新端口被占用或启动器仍在运行会直接报错，不再把旧实例当成成功。
 
 ## 停用、卸载与更新

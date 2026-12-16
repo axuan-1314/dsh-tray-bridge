@@ -23,7 +23,9 @@ import {
 import { defaultBridgeSourceDir } from "../lib/installer.js";
 import {
   BRIDGE_MANIFEST_FILE,
+  BRIDGE_MARKER,
   BRIDGE_MODULE_FILES,
+  BRIDGE_SNIPPET,
   insertBridgeSnippet,
   patchCliShim,
   patchHostCli,
@@ -731,14 +733,14 @@ test("buildStatus：状态机各态（inactive/active/outdated/failed/unrecogniz
   assert.equal(failed.canEnable, true);
 });
 
-test("buildStatus：装好的桥 → active/enabled；新官方 app.asar 放回 → inactive（更新后回退）", (t) => {
+function makeInstalledBridgeFixture(t, { mainTransform = (text) => text, cliDrift = false } = {}) {
   const dshHome = tmp(t);
   const root = tmp(t);
   writeFileSync(join(root, "DeepSeek Harness.exe"), "exe");
   const app = join(root, "resources", "app");
   mkdirSync(join(app, "lib"), { recursive: true });
   const main = 'import { app } from "electron";\nexport {};\n';
-  writeFileSync(join(app, "lib", "main.js"), insertBridgeSnippet(main).text);
+  writeFileSync(join(app, "lib", "main.js"), mainTransform(insertBridgeSnippet(main).text));
   const installedModules = join(app, "lib", "dsh-tray-bridge");
   mkdirSync(installedModules, { recursive: true });
   const sourceDir = defaultBridgeSourceDir();
@@ -768,14 +770,20 @@ test("buildStatus：装好的桥 → active/enabled；新官方 app.asar 放回 
   const hostCliPath = join(app, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
   mkdirSync(join(root, "resources", "runtime", "cli", "bin"), { recursive: true });
   mkdirSync(join(app, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib"), { recursive: true });
-  writeFileSync(cliShimPath, patchCliShim(cliShimSource).text);
+  writeFileSync(cliShimPath, cliDrift ? cliShimSource : patchCliShim(cliShimSource).text);
   writeFileSync(hostCliPath, patchHostCli(hostCliSource).text);
   writeJournal(dshHome, { phase: "verified", message: null, helperPid: null });
+  return { dshHome, root };
+}
+
+test("buildStatus：装好的桥 → active/enabled；新官方 app.asar 放回 → inactive（更新后回退）", (t) => {
+  const { dshHome, root } = makeInstalledBridgeFixture(t);
 
   const active = buildStatus({ installRoot: root, dshHome });
   assert.equal(active.status, "active");
   assert.equal(active.enabled, true);
   assert.equal(active.canEnable, false);
+  assert.equal(active.snippetUnrecognized, false);
   assert.equal(active.installState, "installed");
   assert.equal(active.installedVersion, PLUGIN_VERSION);
 
@@ -784,7 +792,34 @@ test("buildStatus：装好的桥 → active/enabled；新官方 app.asar 放回 
   const afterUpdate = buildStatus({ installRoot: root, dshHome });
   assert.equal(afterUpdate.status, "inactive");
   assert.equal(afterUpdate.enabled, false);
+  assert.equal(afterUpdate.snippetUnrecognized, false);
   assert.equal(afterUpdate.installState, "absent");
   assert.equal(afterUpdate.installedVersion, null);
   assert.equal(afterUpdate.canEnable, true);
+});
+
+test("buildStatus：main.js 片段形状不可识别 → outdated/snippetUnrecognized 且 canEnable=false", (t) => {
+  const { dshHome, root } = makeInstalledBridgeFixture(t, {
+    mainTransform: (text) =>
+      text.replace(BRIDGE_SNIPPET, `\n${BRIDGE_MARKER}\nimport "./dsh-tray-bridge/plugin.js";\n`),
+  });
+
+  const snippet = buildStatus({ installRoot: root, dshHome });
+  assert.equal(snippet.status, "outdated");
+  assert.equal(snippet.installState, "outdated");
+  assert.equal(snippet.enabled, false);
+  assert.equal(snippet.snippetUnrecognized, true);
+  assert.equal(snippet.canEnable, false);
+  assert.match(snippet.installDetail, /重新启用会被拒绝/);
+  assert.match(snippet.installDetail, /人工恢复/);
+});
+
+test("buildStatus：CLI 补丁被还原（snippet 正常）→ outdated 但仍可重新启用", (t) => {
+  const { dshHome, root } = makeInstalledBridgeFixture(t, { cliDrift: true });
+
+  const cli = buildStatus({ installRoot: root, dshHome });
+  assert.equal(cli.status, "outdated");
+  assert.equal(cli.snippetUnrecognized, false);
+  assert.equal(cli.canEnable, true);
+  assert.match(cli.installDetail, /CLI 补丁缺失或被还原/);
 });

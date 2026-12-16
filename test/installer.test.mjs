@@ -17,6 +17,7 @@ import {
   BRIDGE_MANIFEST_FILE,
   BRIDGE_MARKER,
   BRIDGE_MODULE_FILES,
+  BRIDGE_SNIPPET,
 } from "../lib/install-lib.js";
 import {
   BACKUP_SUFFIX,
@@ -534,6 +535,35 @@ test("installBridge：marker 存在但 snippet 非逐字匹配 → 抛错且不�
   assert.equal(existsSync(asarPath), true);
   assert.deepEqual(readFileSync(asarPath), rawAsar);
   assert.equal(inspectBridge(root, SOURCE_DIR).state, "absent");
+});
+
+test("inspectBridge：main.js 带桥标记但片段形状不可识别 → outdated + driftedSnippet，detail 指明重新启用会被拒绝", (t) => {
+  const { root, resources } = makeFakeInstall(t);
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  const mainPath = join(resources, "app", "lib", "main.js");
+  const main = readFileSync(mainPath, "utf8");
+  assert.ok(main.includes(BRIDGE_SNIPPET), "安装后 main.js 含逐字片段");
+
+  // 构造 driftedSnippet：marker 仍在但片段非逐字匹配（模块/manifest/CLI 都保持完整）。
+  writeFileSync(
+    mainPath,
+    main.replace(BRIDGE_SNIPPET, `\n${BRIDGE_MARKER}\nimport "./dsh-tray-bridge/plugin.js";\n`),
+  );
+
+  const info = inspectBridge(root, SOURCE_DIR);
+  assert.equal(info.state, "outdated");
+  assert.equal(info.layout, "unpacked");
+  assert.equal(info.installed, false);
+  assert.equal(info.installedVersion, REPO_VERSION);
+  assert.equal(info.driftedSnippet, true);
+  assert.equal(info.missingModules, undefined, "模块完整时不走模块漂移分支");
+  assert.equal(info.driftedModules, undefined, "模块完整时不走模块漂移分支");
+  assert.equal(
+    info.detail,
+    "main.js 中的桥片段形状不可识别（重新启用会被拒绝；需人工恢复官方 main.js 或更新插件）",
+  );
+  assert.match(info.detail, /重新启用会被拒绝/);
+  assert.match(info.detail, /人工恢复/);
 });
 
 test("removeBridge：恢复 main.js/CLI 备份、删模块目录 → 官方 unpacked 无桥", (t) => {

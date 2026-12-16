@@ -54,6 +54,35 @@ test("client 模块 id 与 exports：id=dsh-tray-bridge，require 只有 react�
   assert.doesNotThrow(() => JSON.stringify(mod.__pure.statusBody({ status: "stopping" })));
 });
 
+test("outdatedReason：优先使用宿主 installDetail；无 installDetail 或为空白时保留原三个分支", () => {
+  const detail = "main.js 中的桥片段形状不可识别（重新启用会被拒绝；需人工恢复官方 main.js 或更新插件）";
+  assert.equal(
+    mod.__pure.outdatedReason({ status: "outdated", version: "0.3.6", installedVersion: "0.3.6", installDetail: detail }),
+    detail,
+  );
+  assert.equal(
+    mod.__pure.statusBody({ status: "outdated", version: "0.3.6", installedVersion: "0.3.6", installDetail: detail }),
+    detail,
+  );
+  assert.equal(
+    mod.__pure.activationCopyFor({ status: "outdated", version: "0.3.6", installedVersion: "0.3.6", installDetail: detail }).body,
+    detail,
+  );
+  // installDetail 缺失或只有空白 → 回退原有三个分支。
+  assert.match(
+    mod.__pure.outdatedReason({ status: "outdated", version: "0.3.6", installedVersion: "0.3.6", installDetail: "   " }),
+    /版本号同为 0\.3\.6.*没有升版本号/,
+  );
+  assert.match(
+    mod.__pure.outdatedReason({ status: "outdated", version: "0.3.6", installedVersion: "0.3.5", installDetail: "" }),
+    /已安装副本是 0\.3\.5，当前插件是 0\.3\.6/,
+  );
+  assert.equal(
+    mod.__pure.outdatedReason({ status: "outdated" }),
+    "插件更新过，安装副本与当前版本不一致。重新启用后才会用上新版托盘桥。",
+  );
+});
+
 test("插件页引导纯函数：详情徽章、激活文案、启用按钮文案、subject 过滤", () => {
   assert.equal(mod.__pure.isTrayBridgeSubject({ kind: "bundle", pkg: { name: "dsh-tray-bridge" } }), true);
   assert.equal(mod.__pure.isTrayBridgeSubject({ kind: "row", pkg: { name: "dsh-tray-bridge" }, row: { rowId: "dsh-tray-bridge" } }), true);
@@ -419,10 +448,21 @@ test("createActionPoller：一次 /poll 挂起超时后释放 inFlight，下一�
 test("executeAction：new-session → uiWorkspace.startSession(undefined)；未知动作忽略", () => {
   let calls = 0;
   mod.__runtime.uiWorkspace = { startSession: (arg) => { calls += 1; assert.equal(arg, undefined); } };
-  mod.__pure.executeAction("new-session");
-  mod.__pure.executeAction("restart");
-  mod.__pure.executeAction("new-session");
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => {
+    warnings.push(args.map(String).join(" "));
+  };
+  try {
+    mod.__pure.executeAction("new-session");
+    mod.__pure.executeAction("restart");
+    mod.__pure.executeAction("new-session");
+  } finally {
+    console.warn = originalWarn;
+  }
   assert.equal(calls, 2);
+  assert.equal(warnings.length, 1, "未知动作仅告警一次");
+  assert.match(warnings[0], /未知托盘指令/);
 });
 
 function makeApplyContext() {
@@ -576,9 +616,18 @@ test("apply（web profile，宿主无 slots）：/state 探测到 web 仍停止 
   };
   const { ctx, registrations, injected, cleanups } = makeApplyContext();
   delete ctx.slots;
+  const warnings = [];
+  const originalWarn = console.warn;
+  console.warn = (...args) => {
+    warnings.push(args.map(String).join(" "));
+  };
   try {
     mod.apply(ctx);
     await flush();
+    assert.ok(
+      warnings.some((line) => line.includes("未提供 slots")),
+      "无 slots 时记录告警",
+    );
     assert.ok(intervalCallbacks.length >= 1, "启动了 /poll 定时器");
     assert.ok(urls.some((url) => String(url).endsWith("/state")), "无 slots 时仍探测 /state");
     assert.ok(cleared.includes(fakeHandle), "无 slots 仍检测到 web mode 后清掉 /poll 定时器");
@@ -592,6 +641,7 @@ test("apply（web profile，宿主无 slots）：/state 探测到 web 仍停止 
     assert.equal(cleanups.length, 1);
     cleanups[0]();
   } finally {
+    console.warn = originalWarn;
     globalThis.fetch = originalFetch;
     globalThis.setInterval = originalSetInterval;
     globalThis.clearInterval = originalClearInterval;
@@ -1135,6 +1185,65 @@ test("DetailSectionEntry：outdated 渲染 /重新启用/ 与启用按钮，点�
   assert.equal(enableRequests[0].init.method, "POST");
   assert.deepEqual(JSON.parse(enableRequests[0].init.body), { force: false });
   assert.equal(ctx.text().includes("正在启用：DSH 会退出，安装托盘桥后自动重新打开。请稍候…"), true);
+});
+
+test("DetailSectionEntry：outdated 且 canEnable=false（如片段不可识别）不渲染启用按钮，显示 installDetail", async (t) => {
+  const detail = "main.js 中的桥片段形状不可识别（重新启用会被拒绝；需人工恢复官方 main.js 或更新插件）";
+  const ctx = await setupEntry(
+    t,
+    "DetailSectionEntry",
+    { subject: { kind: "bundle", pkg: { name: "dsh-tray-bridge" } } },
+    (request) => {
+      if (request.url.endsWith("/state")) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            status: "outdated",
+            version: "0.3.6",
+            installedVersion: "0.3.6",
+            activeWork: 0,
+            canEnable: false,
+            snippetUnrecognized: true,
+            installState: "outdated",
+            installDetail: detail,
+          },
+        };
+      }
+      throw new Error("unexpected request: " + request.url);
+    },
+  );
+
+  assert.equal(ctx.text().includes(detail), true, "显示宿主 installDetail 原因");
+  assert.equal(ctx.byAttr("data-dtb-detail-enable").length, 0, "canEnable=false 不渲染启用按钮");
+  assert.equal(ctx.text().includes("点击后 DSH 会立即关闭"), false, "不显示启用说明");
+  assert.equal(ctx.requests.filter((r) => r.url.endsWith("/enable")).length, 0);
+});
+
+test("ActivationEntry：outdated 且 canEnable=false 不渲染启用按钮，显示 installDetail", async (t) => {
+  const detail = "main.js 中的桥片段形状不可识别（重新启用会被拒绝；需人工恢复官方 main.js 或更新插件）";
+  const ctx = await setupEntry(t, "ActivationEntry", { packageName: "dsh-tray-bridge" }, (request) => {
+    if (request.url.endsWith("/state")) {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          status: "outdated",
+          version: "0.3.6",
+          installedVersion: "0.3.6",
+          activeWork: 0,
+          canEnable: false,
+          snippetUnrecognized: true,
+          installState: "outdated",
+          installDetail: detail,
+        },
+      };
+    }
+    throw new Error("unexpected request: " + request.url);
+  });
+
+  assert.equal(ctx.text().includes(detail), true, "显示宿主 installDetail 原因");
+  assert.equal(ctx.byAttr("data-dtb-activation-enable").length, 0, "canEnable=false 不渲染启用按钮");
 });
 
 test("ActivationEntry：packageName 非 dsh-tray-bridge 返回 null 且不轮询", async (t) => {
