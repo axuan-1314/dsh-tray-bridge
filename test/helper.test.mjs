@@ -242,6 +242,152 @@ test("runHelper 心跳超时：返回 unverified（不误报 verified、不回�
   assert.equal(journal.helperPid, null);
 });
 
+test("waitForBridgeHeartbeat：isAlive=false 时立即返回 false，不空等超时", async () => {
+  let clock = 0;
+  let sleeps = 0;
+  const ok = await waitForBridgeHeartbeat("ignored.log", 0, {
+    timeoutMs: 5000,
+    pollMs: 10,
+    read: () => "",
+    isAlive: () => false,
+    now: () => clock,
+    sleep: async (ms) => {
+      sleeps += 1;
+      clock += ms;
+    },
+  });
+  assert.equal(ok, false);
+  assert.ok(sleeps <= 1, `sleep 调用次数应 <= 1，实际 ${sleeps}`);
+
+  // 每轮先看心跳：即便进程已死，已有心跳仍返回 true。
+  const seen = await waitForBridgeHeartbeat("ignored.log", 0, {
+    timeoutMs: 5000,
+    pollMs: 10,
+    read: () => "[2999-01-01T00:00:00.000Z] [log] [dsh-tray-bridge] bridge module imported\n",
+    isAlive: () => false,
+    sleep: async () => assert.fail("已有心跳时不应等待"),
+  });
+  assert.equal(seen, true);
+});
+
+test("runHelper：launch 返回无效 PID → 立即 failed，不调用 waitHeartbeat", async (t) => {
+  const dshHome = tmp(t);
+  const exe = join(dshHome, "DeepSeek Harness.exe");
+  writeFileSync(exe, "fake exe");
+  let launches = 0;
+  let heartbeatCalled = false;
+  const result = await runHelper("ignored", {
+    request: {
+      attemptId: "a8",
+      createdAt: "2026-12-14T00:00:00.000Z",
+      installRoot: dshHome,
+      exePath: exe,
+      dshHome,
+      hostPid: 102,
+      mainPid: 101,
+    },
+    graceMs: 0,
+    sleep: async () => {},
+    isAlive: () => false,
+    kill: () => {},
+    install: () => ({ ok: true }),
+    launch: () => {
+      launches += 1;
+      return undefined;
+    },
+    waitHeartbeat: async () => {
+      heartbeatCalled = true;
+      return true;
+    },
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.phase, "failed");
+  assert.match(result.error, /有效进程 PID/);
+  assert.equal(heartbeatCalled, false);
+  assert.equal(launches, 2, "旧 main 已退出时 catch 仍会再尝试拉起一次");
+  const journal = readJournal(dshHome);
+  assert.equal(journal.phase, "failed");
+  assert.match(journal.message, /有效进程 PID/);
+  assert.equal(journal.helperPid, null);
+});
+
+test("runHelper：拉起后进程提前退出 → 早退 unverified 且消息指明进程已退出", async (t) => {
+  const dshHome = tmp(t);
+  const exe = join(dshHome, "DeepSeek Harness.exe");
+  writeFileSync(exe, "fake exe");
+  const alive = new Set([101, 102]);
+  let heartbeatOptions = null;
+  const result = await runHelper("ignored", {
+    request: {
+      attemptId: "a9",
+      createdAt: "2026-12-14T00:00:00.000Z",
+      installRoot: dshHome,
+      exePath: exe,
+      dshHome,
+      hostPid: 102,
+      mainPid: 101,
+    },
+    graceMs: 0,
+    sleep: async () => {},
+    isAlive: (pid) => alive.has(pid),
+    kill: (pid) => {
+      alive.delete(pid);
+      if (pid === 101) alive.delete(102);
+    },
+    install: () => ({ ok: true }),
+    launch: () => 888,
+    waitHeartbeat: async (_logPath, _sinceMs, options) => {
+      heartbeatOptions = options;
+      return false;
+    },
+    heartbeatTimeoutMs: 10,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.phase, "unverified");
+  assert.equal(result.launchedPid, 888);
+  assert.equal(typeof heartbeatOptions?.isAlive, "function", "waitHeartbeat 应收到 isAlive 选项");
+  assert.equal(heartbeatOptions.isAlive(), false, "isAlive 应反映新进程已退出");
+  const journal = readJournal(dshHome);
+  assert.equal(journal.phase, "unverified");
+  assert.match(journal.message, /退出/);
+  assert.match(journal.message, /桥心跳/);
+  assert.equal(journal.helperPid, null);
+});
+
+test("runHelper 心跳超时但新进程仍在：保留原超时消息", async (t) => {
+  const dshHome = tmp(t);
+  const exe = join(dshHome, "DeepSeek Harness.exe");
+  writeFileSync(exe, "fake exe");
+  const result = await runHelper("ignored", {
+    request: {
+      attemptId: "a10",
+      createdAt: "2026-12-14T00:00:00.000Z",
+      installRoot: dshHome,
+      exePath: exe,
+      dshHome,
+      hostPid: 102,
+      mainPid: 101,
+    },
+    graceMs: 0,
+    sleep: async () => {},
+    isAlive: (pid) => pid === 888,
+    kill: () => {},
+    install: () => ({ ok: true }),
+    launch: () => 888,
+    waitHeartbeat: async () => false,
+    heartbeatTimeoutMs: 10,
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.phase, "unverified");
+  assert.equal(result.launchedPid, 888);
+  const journal = readJournal(dshHome);
+  assert.equal(journal.phase, "unverified");
+  assert.match(journal.message, /限定时间内/);
+  assert.match(journal.message, /桥心跳/);
+  assert.doesNotMatch(journal.message, /退出/);
+  assert.equal(journal.helperPid, null);
+});
+
 test("runHelper 安装重试：重试前刷新账本 installingAt（避免多次重试被陈旧上限误判）", async (t) => {
   const dshHome = tmp(t);
   const exe = join(dshHome, "DeepSeek Harness.exe");

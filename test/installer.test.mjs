@@ -201,6 +201,67 @@ test("extractAsar：截断归档抛错而不是零填充", (t) => {
   assert.equal(existsSync(join(out, "lib", "main.js")), false);
 });
 
+test("extractAsar：拒绝 ../、嵌套逃逸、反斜杠与绝对路径条目，不写出 outDir", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dsh-tray-bridge-unsafe-entry-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outDir = join(root, "out");
+  const cases = [
+    { name: "parent", path: "../escaped.txt", escaped: join(root, "escaped.txt") },
+    { name: "nested", path: "sub/../../escaped2.txt", escaped: join(root, "escaped2.txt") },
+    { name: "backslash", path: "a\\..\\win.txt", escaped: join(root, "win.txt") },
+    { name: "absolute", path: "/abs.txt", escaped: join(root, "abs.txt") },
+  ];
+  for (const testCase of cases) {
+    const asar = join(root, `${testCase.name}.asar`);
+    writeFileSync(asar, buildAsar([{ path: testCase.path, data: Buffer.from("escaped") }]));
+    assert.throws(() => extractAsar(asar, outDir), /unsafe asar entry path/, testCase.name);
+    assert.equal(existsSync(testCase.escaped), false, `${testCase.name} 不得写出 outDir：${testCase.escaped}`);
+    assert.equal(existsSync(join(root, "abs.txt")), false);
+  }
+});
+
+test("extractAsar：损坏/截断 asar 头抛错，不分配巨量内存", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dsh-tray-bridge-bad-header-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const outDir = join(root, "out");
+  const writeOuter = (name, headerSize, tail = Buffer.alloc(0)) => {
+    const outer = Buffer.alloc(8);
+    outer.writeUInt32LE(4, 0);
+    outer.writeUInt32LE(headerSize, 4);
+    const file = join(root, name);
+    writeFileSync(file, Buffer.concat([outer, tail]));
+    return file;
+  };
+
+  // (a) 4 字节文件：连外层 8 字节头都不完整。
+  const tiny = join(root, "tiny.asar");
+  writeFileSync(tiny, Buffer.from([1, 2, 3, 4]));
+
+  // (b) 8 字节外层头声明 headerSize = 0xffffffff：绝不能在校验前 Buffer.alloc(4GB)。
+  const huge = writeOuter("huge.asar", 0xffffffff);
+
+  // (c) headerSize 大于文件剩余长度（fileSize - 8）。
+  const beyond = writeOuter("beyond.asar", 32, Buffer.alloc(12));
+
+  // (d) headerSize 合法，但 jsonLength 超出 headerSize - 8。
+  const header = Buffer.alloc(16);
+  header.writeUInt32LE(12, 0);
+  header.writeUInt32LE(100, 4);
+  const badJsonLength = writeOuter("bad-json-length.asar", 16, header);
+
+  const started = Date.now();
+  for (const [label, file] of [
+    ["tiny", tiny],
+    ["huge headerSize", huge],
+    ["headerSize beyond file", beyond],
+    ["jsonLength beyond header", badJsonLength],
+  ]) {
+    assert.throws(() => extractAsar(file, outDir), /asar header/, label);
+  }
+  assert.ok(Date.now() - started < 500, "损坏头必须在百毫秒级被拒绝（不分配巨量内存）");
+  assert.equal(existsSync(outDir), false);
+});
+
 test("packed 安装：解包、归档改名、main.js + CLI 补丁、模块复制、幂等重跑", (t) => {
   const { root, resources } = makeFakeInstall(t);
   const asarPath = join(resources, "app.asar");
