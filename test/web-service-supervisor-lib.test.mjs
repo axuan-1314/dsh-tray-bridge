@@ -14,14 +14,15 @@ test("① 日志打码：?token= 值与 &token= 值都不进日志，其余原�
   assert.equal(redactWebEntryLine("plain line no secret"), "plain line no secret");
 });
 
-test("② CLI 解析：asar 生效优先用 asar 内路径；只有解包目录时用 resources/app", () => {
+test("② CLI 解析：普通 Node 下 app.asar 存在即用 asar 内路径、绝不回退陈旧解包目录；只有解包目录时用 resources/app", () => {
   const root = "D:\\DSH";
   const unpacked = "D:\\DSH\\resources\\app\\dsh\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js";
   const packed = "D:\\DSH\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh\\lib\\bin.js";
   const asar = "D:\\DSH\\resources\\app.asar";
 
   assert.equal(resolveDshCli(root, (p) => p === asar || p === packed || p === unpacked), packed);
+  assert.equal(resolveDshCli(root, (p) => p === asar), packed, "普通 Node 看不见 asar 内部也必须返回 packed 路径");
+  assert.equal(resolveDshCli(root, (p) => p === asar || p === unpacked), packed, "asar 存在时不得回退陈旧解包目录");
   assert.equal(resolveDshCli(root, (p) => p === unpacked), unpacked);
-  assert.equal(resolveDshCli(root, (p) => p === packed), packed);
   assert.equal(resolveDshCli(root, () => false), null);
 });
