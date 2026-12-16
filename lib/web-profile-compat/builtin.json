@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "description": "网页版插件兼容方案的内置桌面专用表。只允许收录 DSH 官方仅在桌面渲染进程可用的包，按 DSH 版本维护；不得加入任何个人/第三方插件名。",
+  "rules": [
+    {
+      "name": "@deepseek-ai/dsh-desktop-host",
+      "verdict": "skip",
+      "reason": "desktop-host",
+      "message": "DSH 桌面 Electron 宿主本体，网页版不能加载"
+    },
+    {
+      "name": "@deepseek-ai/dsh-office-frame-forwarding-bundle",
+      "verdict": "skip",
+      "reason": "desktop-only-bundle",
+      "message": "DSH 官方仅桌面渲染进程可用的组合包"
+    }
+  ]
+}
