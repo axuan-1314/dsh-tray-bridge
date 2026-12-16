@@ -12,7 +12,14 @@ import {
   helperEnv,
   isLoopbackRequest,
 } from "../lib/index.js";
-import { readJournal, requestFilePath, shellStateFilePath, writeJournal } from "../lib/journal.js";
+import {
+  journalFilePath,
+  readJournal,
+  requestFilePath,
+  shellStateFilePath,
+  writeJournal,
+  writeJsonAtomic,
+} from "../lib/journal.js";
 import { defaultBridgeSourceDir } from "../lib/installer.js";
 import { BRIDGE_MANIFEST_FILE, BRIDGE_MODULE_FILES, insertBridgeSnippet } from "../lib/install-lib.js";
 
@@ -225,6 +232,54 @@ test("tray/action 与 /poll 端到端：token 鉴权 → 入队 → 游标取走
   const after = await callRoute(routes.get(API_PREFIX + "/poll"), request({ url: API_PREFIX + "/poll?afterAction=1" }));
   assert.deepEqual(after.json.actions, []);
   assert.equal(after.json.actionLastSeq, 1);
+
+  // 第二条指令：新页面 bootstrap 只对齐游标，不消费；多客户端同一游标只交付一次。
+  const second = await callRoute(
+    routes.get(API_PREFIX + "/tray/action"),
+    request({ method: "POST", url: API_PREFIX + "/tray/action", body: { token: state.token, action: "new-session" } }),
+  );
+  assert.equal(second.status, 200);
+
+  const bootstrap = await callRoute(
+    routes.get(API_PREFIX + "/poll"),
+    request({ url: API_PREFIX + "/poll?afterAction=0&bootstrap=1" }),
+  );
+  assert.equal(bootstrap.status, 200);
+  assert.deepEqual(bootstrap.json.actions, []);
+  assert.equal(bootstrap.json.actionLastSeq, 2);
+  assert.equal(bootstrap.json.actionReset, false);
+
+  const firstClient = await callRoute(
+    routes.get(API_PREFIX + "/poll"),
+    request({ url: API_PREFIX + "/poll?afterAction=1" }),
+  );
+  assert.deepEqual(firstClient.json.actions, [{ seq: 2, action: "new-session" }]);
+  assert.equal(firstClient.json.actionLastSeq, 2);
+
+  const laggingClient = await callRoute(
+    routes.get(API_PREFIX + "/poll"),
+    request({ url: API_PREFIX + "/poll?afterAction=1" }),
+  );
+  assert.deepEqual(laggingClient.json.actions, []);
+  assert.equal(laggingClient.json.actionLastSeq, 2);
+  assert.equal(laggingClient.json.actionReset, false);
+
+  const third = await callRoute(
+    routes.get(API_PREFIX + "/tray/action"),
+    request({ method: "POST", url: API_PREFIX + "/tray/action", body: { token: state.token, action: "new-session" } }),
+  );
+  assert.equal(third.status, 200);
+
+  const thirdFirst = await callRoute(
+    routes.get(API_PREFIX + "/poll"),
+    request({ url: API_PREFIX + "/poll?afterAction=1" }),
+  );
+  assert.deepEqual(thirdFirst.json.actions, [{ seq: 3, action: "new-session" }]);
+  const thirdSecond = await callRoute(
+    routes.get(API_PREFIX + "/poll"),
+    request({ url: API_PREFIX + "/poll?afterAction=1" }),
+  );
+  assert.deepEqual(thirdSecond.json.actions, []);
 });
 
 test("enable：无活跃任务 → 202、写 request/pending、spawn helper；状态变 pending", async (t) => {
@@ -302,6 +357,7 @@ test("enable：有活跃任务 → 409 active-work，不 spawn；force:true 才�
     request({ method: "POST", url: API_PREFIX + "/enable", body: {} }),
   );
   assert.equal(blocked.status, 409);
+  assert.equal(blocked.json.ok, false);
   assert.equal(blocked.json.reason, "active-work");
   assert.equal(blocked.json.activeWork, 1);
   assert.equal(spawnCount, 0);
@@ -313,6 +369,79 @@ test("enable：有活跃任务 → 409 active-work，不 spawn；force:true 才�
   );
   assert.equal(forced.status, 202);
   assert.equal(spawnCount, 1);
+});
+
+test("enable：unrecognized / pending 错误响应 ok:false（不被 before.ok 覆盖）", async (t) => {
+  const missingHome = tmp(t);
+  const missingRoot = join(tmp(t), "not-a-dsh-root");
+  const first = makeCtx();
+  apply(first.ctx, {}, {
+    dshHome: missingHome,
+    installRoot: missingRoot,
+    hostPid: 111,
+    mainPid: 222,
+    spawnHelper: () => ({ pid: 99999996 }),
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  t.after(() => {
+    for (const dispose of first.cleanups) if (typeof dispose === "function") dispose();
+  });
+
+  const unrecognized = await callRoute(
+    first.routes.get(API_PREFIX + "/enable"),
+    request({ method: "POST", url: API_PREFIX + "/enable", body: {} }),
+  );
+  assert.equal(unrecognized.status, 500);
+  assert.equal(unrecognized.json.ok, false);
+  assert.equal(unrecognized.json.reason, "unrecognized");
+
+  const dshHome = tmp(t);
+  const installRoot = makeInstallRoot(t);
+  const second = makeCtx();
+  apply(second.ctx, {}, {
+    dshHome,
+    installRoot,
+    hostPid: 111,
+    mainPid: 222,
+    spawnHelper: () => ({ pid: 99999996 }),
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  t.after(() => {
+    for (const dispose of second.cleanups) if (typeof dispose === "function") dispose();
+  });
+
+  writeJournal(dshHome, { phase: "pending", helperPid: process.pid, message: null });
+  const pending = await callRoute(
+    second.routes.get(API_PREFIX + "/enable"),
+    request({ method: "POST", url: API_PREFIX + "/enable", body: {} }),
+  );
+  assert.equal(pending.status, 409);
+  assert.equal(pending.json.ok, false);
+  assert.equal(pending.json.reason, "pending");
+});
+
+test("buildStatus：陈旧 pending 账本遇到存活 helperPid 也判 failed", (t) => {
+  const dshHome = tmp(t);
+  const root = tmp(t);
+  writeFileSync(join(root, "DeepSeek Harness.exe"), "exe");
+  const base = {
+    version: 1,
+    phase: "installing",
+    helperPid: process.pid,
+    updatedAt: "2020-01-01T00:00:00.000Z",
+    message: null,
+  };
+  writeJsonAtomic(journalFilePath(dshHome), base);
+  const stale = buildStatus({ installRoot: root, dshHome });
+  assert.equal(stale.status, "failed");
+  assert.equal(stale.pending, false);
+  assert.equal(stale.canEnable, true);
+
+  writeJsonAtomic(journalFilePath(dshHome), { ...base, updatedAt: new Date().toISOString() });
+  const fresh = buildStatus({ installRoot: root, dshHome });
+  assert.equal(fresh.status, "pending");
+  assert.equal(fresh.pending, true);
+  assert.equal(fresh.canEnable, false);
 });
 
 test("buildStatus：状态机各态（inactive/active/outdated/failed/unrecognized）", (t) => {

@@ -113,6 +113,7 @@ test("runHelper 成功路径：kill → install → launch → 心跳 → journa
   assert.equal(journal.phase, "verified");
   assert.equal(journal.attemptId, "a1");
   assert.equal(journal.launchedPid, 4321);
+  assert.equal(journal.helperPid, null);
 });
 
 test("runHelper 安装失败：写 failed 账本，仍拉起 DSH（不把用户留在关着的窗口）", async (t) => {
@@ -155,6 +156,7 @@ test("runHelper 安装失败：写 failed 账本，仍拉起 DSH（不把用户�
   assert.equal(journal.phase, "failed");
   assert.match(journal.message, /anchor missing/);
   assert.equal(journal.launchedPid, 555);
+  assert.equal(journal.helperPid, null);
 });
 
 test("runHelper 安装遇文件锁：对 EBUSY 重试，第三次成功", async (t) => {
@@ -203,7 +205,9 @@ test("runHelper 无效请求：返回 failed，不抛不杀进程", async (t) =>
   });
   assert.equal(result.ok, false);
   assert.equal(result.phase, "failed");
-  assert.equal(readJournal(dshHome).phase, "failed");
+  const journal = readJournal(dshHome);
+  assert.equal(journal.phase, "failed");
+  assert.equal(journal.helperPid, null);
 });
 
 test("runHelper 心跳超时：返回 unverified（不误报 verified、不回落 failed）", async (t) => {
@@ -235,6 +239,52 @@ test("runHelper 心跳超时：返回 unverified（不误报 verified、不回�
   const journal = readJournal(dshHome);
   assert.equal(journal.phase, "unverified");
   assert.match(journal.message, /桥心跳/);
+  assert.equal(journal.helperPid, null);
+});
+
+test("runHelper 安装重试：重试前刷新账本 installingAt（避免多次重试被陈旧上限误判）", async (t) => {
+  const dshHome = tmp(t);
+  const exe = join(dshHome, "DeepSeek Harness.exe");
+  writeFileSync(exe, "fake exe");
+  let clock = Date.parse("2026-12-17T00:00:00.000Z");
+  const startedAt = new Date(clock).toISOString();
+  const retriedAt = new Date(clock + 5000).toISOString();
+  let calls = 0;
+  let installingAtDuringRetrySleep = null;
+  const result = await runHelper("ignored", {
+    request: {
+      attemptId: "a7",
+      createdAt: "2026-12-14T00:00:00.000Z",
+      installRoot: dshHome,
+      exePath: exe,
+      dshHome,
+      hostPid: 0,
+      mainPid: 0,
+    },
+    graceMs: 0,
+    now: () => clock,
+    sleep: async () => {
+      const journal = readJournal(dshHome);
+      if (journal?.phase === "installing") installingAtDuringRetrySleep = journal.installingAt;
+    },
+    isAlive: () => false,
+    kill: () => assert.fail("must not kill"),
+    install: () => {
+      calls += 1;
+      if (calls === 1) {
+        clock += 5000;
+        throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      }
+      return { ok: true };
+    },
+    launch: () => 1,
+    waitHeartbeat: async () => true,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(calls, 2);
+  assert.notEqual(installingAtDuringRetrySleep, startedAt);
+  assert.equal(installingAtDuringRetrySleep, retriedAt);
+  assert.equal(readJournal(dshHome).helperPid, null);
 });
 
 test("runHelper 账本目录不可写：safePatch 吞掉写盘失败，不误判失败也不重复拉起 DSH", async (t) => {
