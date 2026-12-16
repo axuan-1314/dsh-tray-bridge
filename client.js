@@ -17,6 +17,8 @@ window.__ModuleLoader__.load({
     const STATE_REFRESH_MS = 2000;
     const FETCH_TIMEOUT_MS = 5000;
     const POLL_TIMEOUT_MS = 5000;
+    // 网页版插件兼容 apply/recover 会运行官方 install 并启动一次临时宿主探测，给足 5 分钟。
+    const WEB_COMPAT_ACTION_TIMEOUT_MS = 300000;
 
     const runtime = { uiWorkspace: null, warned: new Set() };
 
@@ -84,6 +86,45 @@ window.__ModuleLoader__.load({
         body = null;
       }
       return { status: res.status, ok: res.ok, body };
+    }
+
+    function webCompatErrorText(res) {
+      const body = isRecord(res?.body) ? res.body : null;
+      if (body !== null && typeof body.message === "string" && body.message.length > 0) return body.message;
+      if (body !== null && typeof body.error === "string" && body.error.length > 0) return body.error;
+      return "请求失败或响应异常（HTTP " + String(res?.status ?? "?") + "）";
+    }
+
+    function webCompatCounts(plan) {
+      const counts = { include: 0, probe: 0, skip: 0, needsExemption: 0 };
+      if (isRecord(plan) && Array.isArray(plan.decisions)) {
+        for (const decision of plan.decisions) {
+          if (!isRecord(decision)) continue;
+          if (decision.action === "include") counts.include += 1;
+          else if (decision.action === "probe") counts.probe += 1;
+          else if (decision.action === "skip") counts.skip += 1;
+          else if (decision.action === "needs-exemption") counts.needsExemption += 1;
+        }
+      }
+      return counts;
+    }
+
+    function webCompatVisibleDecisions(plan) {
+      if (!isRecord(plan) || !Array.isArray(plan.decisions)) return [];
+      return plan.decisions.filter(
+        (decision) =>
+          isRecord(decision) &&
+          decision.reason !== "web-template" &&
+          decision.reason !== "required-by-web-service",
+      );
+    }
+
+    function webCompatDecisionLine(decision) {
+      if (!isRecord(decision)) return "";
+      let line = "[" + String(decision.action ?? "?") + "] " + String(decision.name ?? "?");
+      if (typeof decision.version === "string" && decision.version.length > 0) line += " v" + decision.version;
+      if (typeof decision.message === "string" && decision.message.length > 0) line += " — " + decision.message;
+      return line;
     }
 
     function executeAction(action) {
@@ -599,6 +640,163 @@ window.__ModuleLoader__.load({
       );
     }
 
+    /**
+     * 插件详情页的「网页版插件兼容」区块：显式触发才读计划（只读），
+     * 应用/恢复走 host 的 web-compat 路由（懒加载可选模块，不在核心启动路径）。
+     */
+    function WebCompatSection() {
+      const [plan, setPlan] = React.useState(null);
+      const [error, setError] = React.useState("");
+      const [notice, setNotice] = React.useState("");
+      const [busy, setBusy] = React.useState("");
+      const aliveRef = React.useRef(true);
+      React.useEffect(() => () => {
+        aliveRef.current = false;
+      }, []);
+
+      const loadPlan = React.useCallback(async () => {
+        setBusy("plan");
+        setError("");
+        try {
+          const res = await fetchJson(API_BASE + "/web-compat/plan", { cache: "no-store" });
+          if (!aliveRef.current) return;
+          if (!res.ok || !isRecord(res.body)) {
+            setError("读取计划失败：" + webCompatErrorText(res));
+            return;
+          }
+          setPlan(res.body);
+        } catch (error) {
+          if (aliveRef.current) setError("读取计划失败：" + describeError(error));
+        } finally {
+          if (aliveRef.current) setBusy("");
+        }
+      }, []);
+
+      const runAction = React.useCallback(async (action) => {
+        setBusy(action);
+        setError("");
+        setNotice("");
+        try {
+          const res = await fetchJson(
+            API_BASE + "/web-compat/" + action,
+            {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: "{}",
+            },
+            WEB_COMPAT_ACTION_TIMEOUT_MS,
+          );
+          if (!aliveRef.current) return;
+          if (!res.ok || !isRecord(res.body) || res.body.ok !== true) {
+            setError(webCompatErrorText(res));
+            return;
+          }
+          const body = res.body;
+          if (action === "apply") {
+            const quarantined = Array.isArray(body.quarantined)
+              ? body.quarantined.filter((name) => typeof name === "string")
+              : [];
+            let message = body.changed === true ? "已应用到网页版 profile" : "已对齐，无需变更";
+            if (quarantined.length > 0) message += "；已隔离：" + quarantined.join("、");
+            setNotice(message);
+          } else {
+            setNotice(
+              body.recovered === true
+                ? "已恢复上次失败的事务并完成官方 install 对齐"
+                : typeof body.message === "string" && body.message.length > 0
+                  ? body.message
+                  : "没有待恢复的事务",
+            );
+          }
+        } catch (error) {
+          if (aliveRef.current) {
+            setError((action === "apply" ? "应用" : "恢复") + "失败：" + describeError(error));
+          }
+          return;
+        } finally {
+          if (aliveRef.current) setBusy("");
+        }
+        // 操作成功后刷新计划（只读）。
+        try {
+          const res = await fetchJson(API_BASE + "/web-compat/plan", { cache: "no-store" });
+          if (aliveRef.current && res.ok && isRecord(res.body)) setPlan(res.body);
+        } catch {
+          /* 刷新失败不影响已显示的操作结果 */
+        }
+      }, []);
+
+      const decisions = webCompatVisibleDecisions(plan);
+      const counts = webCompatCounts(plan);
+      const exemptions = isRecord(plan) && Array.isArray(plan.pendingExemptions) ? plan.pendingExemptions : [];
+      const warnings = isRecord(plan) && Array.isArray(plan.warnings) ? plan.warnings : [];
+
+      return h("div", { className: "dtb-card", "data-dtb-web-compat": "1" },
+        h("div", { className: "dtb-titleRow" },
+          h("h3", { className: "dtb-title" }, "网页版插件兼容"),
+          h("span", { className: "dtb-note" }, "通用规则 · 插件自声明 · 用户策略"),
+        ),
+        h("p", { className: "dtb-note" },
+          "按通用规则把桌面插件带入网页版（不写死插件清单）。apply 会运行官方 dsh plugin --profile web install，并在临时端口启动真实 web 宿主探测：未知插件默认 trial，启动日志明确点名失败才会隔离。不改用户 cordis.patch.yml，也不改第三方插件。",
+        ),
+        h("div", { className: "dtb-actions" },
+          h("button", {
+            type: "button",
+            className: "dtb-btn",
+            "data-dtb-web-compat-plan": "1",
+            disabled: busy !== "",
+            onClick: () => void loadPlan(),
+          }, busy === "plan" ? "正在读取…" : "查看计划"),
+          h("button", {
+            type: "button",
+            className: "dtb-btn dtb-primary",
+            "data-dtb-web-compat-apply": "1",
+            disabled: busy !== "",
+            onClick: () => void runAction("apply"),
+          }, busy === "apply" ? "正在应用并探测…" : "应用到网页版"),
+          h("button", {
+            type: "button",
+            className: "dtb-btn",
+            "data-dtb-web-compat-recover": "1",
+            disabled: busy !== "",
+            onClick: () => void runAction("recover"),
+          }, busy === "recover" ? "正在恢复…" : "恢复上次失败"),
+        ),
+        error !== "" ? h("div", { className: "dtb-error", role: "alert", "data-dtb-web-compat-error": "1" }, error) : null,
+        notice !== "" ? h("p", { className: "dtb-state", "aria-live": "polite", "data-dtb-web-compat-notice": "1" }, notice) : null,
+        plan !== null
+          ? h("div", { "data-dtb-web-compat-result": "1" },
+              h("p", { className: "dtb-sub" },
+                "DSH " + String(plan.runtimeVersion ?? "?") + " · " + (plan.hasChanges === true ? "有变更" : "已对齐") +
+                " · include " + String(counts.include) + " · probe " + String(counts.probe) + " · skip " + String(counts.skip) +
+                (counts.needsExemption > 0 ? " · 需授权 " + String(counts.needsExemption) : ""),
+              ),
+              decisions.length > 0
+                ? h("ul", { className: "dtb-list", "data-dtb-web-compat-decisions": "1" },
+                    decisions.map((decision, index) =>
+                      h("li", {
+                        key: String(decision.name ?? index) + ":" + String(index),
+                        "data-dtb-decision": String(decision.action ?? "?"),
+                      }, webCompatDecisionLine(decision)),
+                    ),
+                  )
+                : h("p", { className: "dtb-note" }, "没有需要带入或跳过的桌面插件（模板 bundle 已固定包含）。"),
+              exemptions.length > 0
+                ? h("div", { className: "dtb-warn", role: "status", "data-dtb-web-compat-exemptions": "1" },
+                    "需在网页版 profile 显式授权：" +
+                    exemptions.map((item) => (isRecord(item) && typeof item.command === "string" ? item.command : "")).filter((line) => line !== "").join("；"),
+                  )
+                : null,
+              warnings.length > 0
+                ? h("p", { className: "dtb-note" }, "警告：" + warnings.filter((w) => typeof w === "string").join("；"))
+                : null,
+              plan.hasChanges === true
+                ? h("p", { className: "dtb-note" }, "若网页版服务正在运行，应用会被拒绝；请先退出网页版服务（或使用 CLI 的 --stop-service）。")
+                : null,
+            )
+          : null,
+      );
+    }
+
     // ── 入口组件 ────────────────────────────────────────────────────────────────
     /** web profile 设置页「托盘桥」：查看按需网页版服务状态并「退出网页版服务」。 */
     function WebServiceSection() {
@@ -807,6 +1005,7 @@ window.__ModuleLoader__.load({
                 " · 安装状态 " + String(snap.installState ?? "?"))
             : null,
         ),
+        h(WebCompatSection, null),
       );
     }
 
@@ -903,6 +1102,11 @@ window.__ModuleLoader__.load({
         ActivationEntry,
         DetailBadgeEntry,
         DetailSectionEntry,
+        WebCompatSection,
+        webCompatErrorText,
+        webCompatCounts,
+        webCompatVisibleDecisions,
+        webCompatDecisionLine,
         CSS_TEXT,
       },
       __runtime: runtime,

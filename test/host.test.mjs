@@ -823,3 +823,135 @@ test("buildStatus：CLI 补丁被还原（snippet 正常）→ outdated 但仍�
   assert.equal(cli.canEnable, true);
   assert.match(cli.installDetail, /CLI 补丁缺失或被还原/);
 });
+
+test("web-compat 路由：GET plan / POST apply / POST recover 可注入调用，方法/Loopback/JSON/错误码映射", async (t) => {
+  const dshHome = tmp(t);
+  const installRoot = makeInstallRoot(t);
+  const { ctx, routes, cleanups } = makeCtx();
+  const calls = [];
+  let planError = null;
+  let applyError = null;
+  const webCompat = {
+    plan: (options) => {
+      calls.push(["plan", options]);
+      if (planError !== null) throw planError;
+      return { ok: true, runtimeVersion: "0.3.0-rc.3", decisions: [], trial: { bundles: [] } };
+    },
+    apply: async (options) => {
+      calls.push(["apply", options]);
+      if (applyError !== null) throw applyError;
+      return { ok: true, changed: true, rounds: 1, quarantined: [], applied: { bundles: [], dependencies: {} }, probe: null };
+    },
+    recover: async (options) => {
+      calls.push(["recover", options]);
+      return { ok: true, recovered: true };
+    },
+  };
+  apply(ctx, {}, {
+    dshHome,
+    installRoot,
+    hostPid: 111,
+    mainPid: 222,
+    webCompat,
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  t.after(() => {
+    for (const dispose of cleanups.splice(0)) {
+      if (typeof dispose === "function") dispose();
+    }
+  });
+
+  for (const suffix of ["/web-compat/plan", "/web-compat/apply", "/web-compat/recover"]) {
+    assert.ok(routes.has(API_PREFIX + suffix), "route " + suffix);
+  }
+  assert.equal(routes.get(API_PREFIX + "/web-compat/plan").auth, undefined, "web-compat 路由用默认鉴权");
+
+  const planRes = await callRoute(
+    routes.get(`${API_PREFIX}/web-compat/plan`),
+    request({ url: `${API_PREFIX}/web-compat/plan` }),
+  );
+  assert.equal(planRes.status, 200);
+  assert.equal(planRes.json.ok, true);
+  assert.deepEqual(calls[0], ["plan", { dshHome, installRoot }]);
+
+  const applyRes = await callRoute(
+    routes.get(`${API_PREFIX}/web-compat/apply`),
+    request({ method: "POST", url: `${API_PREFIX}/web-compat/apply`, body: { stopService: true } }),
+  );
+  assert.equal(applyRes.status, 200);
+  assert.deepEqual(calls[1], ["apply", { dshHome, installRoot, stopService: true }]);
+
+  const applyDefault = await callRoute(
+    routes.get(`${API_PREFIX}/web-compat/apply`),
+    request({ method: "POST", url: `${API_PREFIX}/web-compat/apply` }),
+  );
+  assert.equal(applyDefault.status, 200);
+  assert.deepEqual(calls[2], ["apply", { dshHome, installRoot, stopService: false }]);
+
+  const recoverRes = await callRoute(
+    routes.get(`${API_PREFIX}/web-compat/recover`),
+    request({ method: "POST", url: `${API_PREFIX}/web-compat/recover`, body: { stopService: false } }),
+  );
+  assert.equal(recoverRes.status, 200);
+  assert.deepEqual(calls[3], ["recover", { dshHome, installRoot, stopService: false }]);
+
+  const wrongMethod = await callRoute(
+    routes.get(`${API_PREFIX}/web-compat/apply`),
+    request({ url: `${API_PREFIX}/web-compat/apply` }),
+  );
+  assert.equal(wrongMethod.status, 405);
+  const denied = await callRoute(
+    routes.get(`${API_PREFIX}/web-compat/plan`),
+    request({ url: `${API_PREFIX}/web-compat/plan`, address: "10.0.0.2" }),
+  );
+  assert.equal(denied.status, 403);
+
+  const badReq = {
+    ...request({ method: "POST", url: `${API_PREFIX}/web-compat/apply` }),
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from("{bad");
+    },
+  };
+  badReq.socket = { remoteAddress: "127.0.0.1" };
+  badReq.headers = { host: "127.0.0.1:43210" };
+  const badBody = await callRoute(routes.get(`${API_PREFIX}/web-compat/apply`), badReq);
+  assert.equal(badBody.status, 400);
+  assert.deepEqual(badBody.json, { error: "invalid json body" });
+
+  applyError = Object.assign(new Error("网页版服务正在运行"), { code: "web-service-running" });
+  const conflict = await callRoute(
+    routes.get(`${API_PREFIX}/web-compat/apply`),
+    request({ method: "POST", url: `${API_PREFIX}/web-compat/apply` }),
+  );
+  assert.equal(conflict.status, 409);
+  assert.deepEqual(conflict.json, { ok: false, code: "web-service-running", message: "网页版服务正在运行" });
+
+  planError = Object.assign(new Error("坏策略"), { code: "policy-invalid" });
+  const serverError = await callRoute(
+    routes.get(`${API_PREFIX}/web-compat/plan`),
+    request({ url: `${API_PREFIX}/web-compat/plan` }),
+  );
+  assert.equal(serverError.status, 500);
+  assert.deepEqual(serverError.json, { ok: false, code: "policy-invalid", message: "坏策略" });
+
+  const second = makeCtx();
+  apply(second.ctx, {}, {
+    dshHome,
+    installRoot: null,
+    hostPid: 111,
+    mainPid: 222,
+    webCompat,
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  t.after(() => {
+    for (const dispose of second.cleanups.splice(0)) {
+      if (typeof dispose === "function") dispose();
+    }
+  });
+  const missingRoot = await callRoute(
+    second.routes.get(`${API_PREFIX}/web-compat/plan`),
+    request({ url: `${API_PREFIX}/web-compat/plan` }),
+  );
+  assert.equal(missingRoot.status, 500);
+  assert.equal(missingRoot.json.code, "install-root-missing");
+});

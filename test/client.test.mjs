@@ -1287,3 +1287,195 @@ test("ActivationEntry：匹配且 inactive 渲染弹窗与启用按钮，点击 
   assert.deepEqual(JSON.parse(enableRequests[0].init.body), { force: false });
   assert.equal(ctx.text().includes("正在启用托盘桥…"), true);
 });
+
+test("webCompat 纯函数：错误文案、计数、可见决策过滤与决策行", () => {
+  const pure = mod.__pure;
+  assert.equal(pure.webCompatErrorText({ status: 409, ok: false, body: { message: "m" } }), "m");
+  assert.equal(pure.webCompatErrorText({ status: 400, ok: false, body: { error: "e" } }), "e");
+  assert.equal(pure.webCompatErrorText({ status: 500, ok: false, body: null }), "请求失败或响应异常（HTTP 500）");
+  const plan = {
+    decisions: [
+      { name: "base", action: "include", reason: "web-template", message: "t", excludeEntries: [] },
+      { name: "forced", action: "include", reason: "required-by-web-service", message: "r", excludeEntries: [] },
+      { name: "demo-web", action: "include", reason: "web-client", message: "m", version: "1.0.0", excludeEntries: [] },
+      { name: "demo-p", action: "probe", reason: "probe-unverified", message: "p", excludeEntries: [] },
+      { name: "demo-e", action: "needs-exemption", reason: "needs-exemption", message: "x", excludeEntries: [] },
+      { name: "demo-x", action: "weird" },
+      null,
+    ],
+  };
+  assert.deepEqual(pure.webCompatCounts(plan), { include: 3, probe: 1, skip: 0, needsExemption: 1 });
+  assert.deepEqual(pure.webCompatCounts(null), { include: 0, probe: 0, skip: 0, needsExemption: 0 });
+  const visible = pure.webCompatVisibleDecisions(plan);
+  assert.deepEqual(visible.map((decision) => decision.name), ["demo-web", "demo-p", "demo-e", "demo-x"]);
+  assert.deepEqual(pure.webCompatVisibleDecisions(null), []);
+  assert.equal(pure.webCompatDecisionLine(visible[0]), "[include] demo-web v1.0.0 — m");
+  assert.equal(pure.webCompatDecisionLine(visible[1]), "[probe] demo-p — p");
+  assert.equal(pure.webCompatDecisionLine(null), "");
+  assert.equal(typeof pure.WebCompatSection, "function");
+});
+
+test("WebCompatSection：显式查看计划/应用（隔离提示）/恢复；成功后刷新计划且不轮询", async (t) => {
+  const plan = {
+    runtimeVersion: "0.3.0-rc.3",
+    platform: "win32",
+    hasChanges: true,
+    decisions: [
+      { name: "@deepseek-ai/dsh-base", action: "include", reason: "web-template", message: "模板固定包含", excludeEntries: [] },
+      { name: "demo-web", action: "include", reason: "web-client", message: "插件声明了 web 客户端", version: "1.0.0", excludeEntries: [] },
+      { name: "demo-exempt", action: "needs-exemption", reason: "needs-exemption", message: "需授权", version: "1.0.0", excludeEntries: [] },
+      { name: "demo-probe", action: "probe", reason: "probe-unverified", message: "待探测", excludeEntries: [] },
+    ],
+    pendingExemptions: [
+      { command: "dsh plugin --profile web allow-version demo-exempt@1.0.0 --dsh-version 0.3.0-rc.3 --accept-risk" },
+    ],
+    warnings: ["warn demo"],
+    trial: { bundles: [] },
+  };
+  let applyCalls = 0;
+  const ctx = await setupEntry(t, "WebCompatSection", {}, (request) => {
+    if (request.url.endsWith("/web-compat/plan")) return { status: 200, body: plan };
+    if (request.url.endsWith("/web-compat/apply")) {
+      applyCalls += 1;
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          changed: true,
+          rounds: 2,
+          quarantined: ["demo-bad"],
+          applied: { bundles: [], dependencies: {} },
+          probe: { ok: true, port: 41000 },
+        },
+      };
+    }
+    if (request.url.endsWith("/web-compat/recover")) {
+      return { status: 200, body: { ok: true, recovered: true } };
+    }
+    throw new Error("unexpected request: " + request.url);
+  });
+  assert.equal(ctx.requests.length, 0, "挂载不自动请求（显式触发）");
+  assert.equal(ctx.intervals.length, 0, "不注册轮询定时器");
+  assert.equal(ctx.text().includes("网页版插件兼容"), true);
+
+  ctx.byAttr("data-dtb-web-compat-plan")[0].props.onClick();
+  await ctx.settle();
+  assert.equal(ctx.requests.length, 1);
+  assert.equal(ctx.requests[0].url, "/api/dsh-tray-bridge/web-compat/plan");
+  const planText = ctx.text();
+  assert.match(planText, /DSH 0\.3\.0-rc\.3 · 有变更 · include 2 · probe 1 · skip 0 · 需授权 1/);
+  assert.equal(planText.includes("[include] demo-web v1.0.0 — 插件声明了 web 客户端"), true);
+  assert.equal(planText.includes("[probe] demo-probe — 待探测"), true);
+  assert.equal(planText.includes("[include] @deepseek-ai/dsh-base"), false);
+  assert.match(planText, /需在网页版 profile 显式授权：dsh plugin --profile web allow-version demo-exempt@1\.0\.0/);
+  assert.match(planText, /警告：warn demo/);
+  assert.match(planText, /若网页版服务正在运行，应用会被拒绝/);
+
+  const beforeApply = ctx.requests.length;
+  ctx.byAttr("data-dtb-web-compat-apply")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  await ctx.settle();
+  const applyReq = ctx.requests.slice(beforeApply).find((request) => request.url.endsWith("/web-compat/apply"));
+  assert.ok(applyReq, "点击应用发出 POST /web-compat/apply");
+  assert.equal(applyReq.init.method, "POST");
+  assert.deepEqual(JSON.parse(applyReq.init.body), {});
+  assert.equal(applyReq.init.headers["content-type"], "application/json");
+  assert.equal(applyCalls, 1);
+  assert.equal(ctx.text().includes("已应用到网页版 profile；已隔离：demo-bad"), true);
+  assert.equal(
+    ctx.requests.slice(beforeApply).some((request) => request.url.endsWith("/web-compat/plan")),
+    true,
+    "成功后刷新计划",
+  );
+
+  const beforeRecover = ctx.requests.length;
+  ctx.byAttr("data-dtb-web-compat-recover")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  await ctx.settle();
+  const recoverReq = ctx.requests.slice(beforeRecover).find((request) => request.url.endsWith("/web-compat/recover"));
+  assert.ok(recoverReq);
+  assert.equal(recoverReq.url, "/api/dsh-tray-bridge/web-compat/recover");
+  assert.equal(recoverReq.init.method, "POST");
+  assert.equal(ctx.text().includes("已恢复上次失败的事务并完成官方 install 对齐"), true);
+});
+
+test("WebCompatSection：读取失败/应用被拒（409）显示错误，失败后不刷新计划", async (t) => {
+  let planReply = { status: 500, body: { ok: false, code: "policy-invalid", message: "policy.json 不是合法 JSON" } };
+  const plan = {
+    runtimeVersion: "0.3.0-rc.3",
+    hasChanges: false,
+    decisions: [],
+    pendingExemptions: [],
+    warnings: [],
+    trial: { bundles: [] },
+  };
+  const ctx = await setupEntry(t, "WebCompatSection", {}, (request) => {
+    if (request.url.endsWith("/web-compat/plan")) return planReply;
+    if (request.url.endsWith("/web-compat/apply")) {
+      return { status: 409, body: { ok: false, code: "web-service-running", message: "网页版服务正在运行（pid 321）" } };
+    }
+    throw new Error("unexpected: " + request.url);
+  });
+
+  ctx.byAttr("data-dtb-web-compat-plan")[0].props.onClick();
+  await ctx.settle();
+  assert.equal(ctx.byAttr("data-dtb-web-compat-error")[0].props.role, "alert");
+  assert.equal(ctx.text().includes("读取计划失败：policy.json 不是合法 JSON"), true);
+
+  // 修正响应后重试：错误清除并展示计划
+  planReply = { status: 200, body: plan };
+  ctx.byAttr("data-dtb-web-compat-plan")[0].props.onClick();
+  await ctx.settle();
+  assert.equal(ctx.byAttr("data-dtb-web-compat-error").length, 0);
+  assert.equal(ctx.text().includes("已对齐 · include 0 · probe 0 · skip 0"), true);
+  assert.equal(ctx.text().includes("没有需要带入或跳过的桌面插件"), true);
+
+  // 应用被拒 409：显示错误，且失败后不刷新计划
+  const before = ctx.requests.length;
+  ctx.byAttr("data-dtb-web-compat-apply")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  assert.equal(ctx.text().includes("网页版服务正在运行（pid 321）"), true);
+  assert.equal(ctx.requests.slice(before).some((request) => request.url.endsWith("/web-compat/plan")), false);
+  // 失败后按钮恢复可点（busy 清空）
+  assert.equal(ctx.byAttr("data-dtb-web-compat-apply")[0].props.disabled, false);
+});
+
+test("DetailSectionEntry：托盘桥详情页内嵌网页版插件兼容区块（挂载不自动读计划，点击才请求）", async (t) => {
+  const ctx = await setupEntry(
+    t,
+    "DetailSectionEntry",
+    { subject: { kind: "bundle", pkg: { name: "dsh-tray-bridge" } } },
+    (request) => {
+      if (request.url.endsWith("/state")) {
+        return { status: 200, body: { ok: true, status: "active", version: "0.3.6" } };
+      }
+      if (request.url.endsWith("/web-compat/plan")) {
+        return {
+          status: 200,
+          body: {
+            runtimeVersion: "0.3.0-rc.3",
+            platform: "win32",
+            hasChanges: true,
+            decisions: [
+              { name: "demo-web", action: "include", reason: "web-client", message: "ok", version: "1.0.0", excludeEntries: [] },
+            ],
+            pendingExemptions: [],
+            warnings: [],
+            trial: { bundles: [] },
+          },
+        };
+      }
+      throw new Error("unexpected request: " + request.url);
+    },
+  );
+  assert.equal(ctx.byAttr("data-dtb-detail-section").length, 1);
+  assert.equal(ctx.byAttr("data-dtb-web-compat").length, 1);
+  assert.equal(ctx.requests.filter((request) => request.url.includes("/web-compat/")).length, 0);
+  ctx.byAttr("data-dtb-web-compat-plan")[0].props.onClick();
+  await ctx.settle();
+  assert.equal(ctx.requests.filter((request) => request.url.endsWith("/web-compat/plan")).length, 1);
+  assert.equal(ctx.text().includes("[include] demo-web v1.0.0 — ok"), true);
+});
