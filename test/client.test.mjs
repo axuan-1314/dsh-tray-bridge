@@ -30,6 +30,7 @@ test("client 模块 id 与 exports：id=dsh-tray-bridge，require 只有 react�
   assert.equal(mod.__pure.isWebModeState({ status: "active" }), false);
   assert.equal(mod.__pure.isWebModeState(null), false);
   assert.equal(typeof mod.__pure.statusBody, "function");
+  assert.equal(typeof mod.__pure.outdatedReason, "function");
   assert.equal(typeof mod.__pure.interpretActionResponse, "function");
   assert.equal(typeof mod.__pure.createBridgeStore, "function");
   assert.equal(typeof mod.__pure.markEnablePending, "function");
@@ -38,6 +39,16 @@ test("client 模块 id 与 exports：id=dsh-tray-bridge，require 只有 react�
   assert.equal(mod.__pure.webBadgeFor({ mode: "web", status: "web" }).text, "运行中");
   assert.match(mod.__pure.statusBody({ status: "failed", message: "x" }), /x/);
   assert.match(mod.__pure.statusBody({ status: "active" }), /新建会话/);
+  assert.match(mod.__pure.statusBody({ status: "outdated", version: "0.3.4", installedVersion: "0.3.4" }), /版本号同为 0\.3\.4.*没有升版本号/);
+  assert.match(mod.__pure.statusBody({ status: "outdated", version: "0.3.4", installedVersion: "0.3.3" }), /已安装副本是 0\.3\.3，当前插件是 0\.3\.4/);
+  assert.equal(
+    mod.__pure.statusBody({ status: "outdated" }),
+    "插件更新过，安装副本与当前版本不一致。重新启用后才会用上新版托盘桥。",
+  );
+  assert.equal(
+    mod.__pure.activationCopyFor({ status: "outdated", version: "0.3.4", installedVersion: "0.3.3" }).body,
+    "已安装副本是 0.3.3，当前插件是 0.3.4。重新启用后才会用上新版托盘桥。",
+  );
   assert.match(mod.__pure.statusBody({ mode: "web", status: "web" }), /网页版服务正在运行/);
   assert.match(mod.__pure.statusBody({ mode: "web", status: "stopping" }), /正在退出网页版服务/);
   assert.doesNotThrow(() => JSON.stringify(mod.__pure.statusBody({ status: "stopping" })));

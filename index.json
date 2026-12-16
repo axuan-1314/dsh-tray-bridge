@@ -32,7 +32,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/axuan-1314/dsh-tray-bridge",
-            "commit": "d3a28544ce6b21b9bb20ec7c90444abc37357e04"
+            "commit": "f4855cf1b2bacc0620aa3dacac26b7dcce41469a"
           },
           "engines": {
             "dsh": ">=0.3.0-0 <0.4.0"

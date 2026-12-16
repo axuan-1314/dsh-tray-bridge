@@ -1,6 +1,6 @@
 # dsh-tray-bridge 设计
 
-> 版本：0.3.3 · 目标：DSH Desktop 0.3.0（Windows）
+> 版本：0.3.4 · 目标：DSH Desktop 0.3.0（Windows）
 
 ## 1. 解决什么问题
 
@@ -24,7 +24,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | `service/supervisor.mjs` | 一次性 launcher | spawn `dsh --profile web` 宿主并转发日志；宿主退出后自身退出 |
 | `scripts/web-service.mjs` | CLI | 写入配置/启动器、WMI 启动、状态查询、兜底 stop/uninstall |
 
-**复制边界**：`bridge/` 下的 10 个模块会被整体复制到 `<DSH安装目录>/resources/app/lib/dsh-tray-bridge/`，由 `lib/install-lib.js` 的 `BRIDGE_MODULE_FILES` 清单管理（测试校验与目录一致）。它们不能 import `lib/`；常量重复（如 `SHELL_STATE_FILE`）由测试校验同值。新增/改名桥模块会改变安装副本，用户需重新启用。
+**复制边界**：`bridge/` 下的 10 个模块会被整体复制到 `<DSH安装目录>/resources/app/lib/dsh-tray-bridge/`，由 `lib/install-lib.js` 的 `BRIDGE_MODULE_FILES` 清单管理（测试校验与目录一致）。它们不能 import `lib/`；常量重复（如 `SHELL_STATE_FILE`）由测试校验同值。新增/改名桥模块会改变安装副本，用户需重新启用。安装器还会在同一目录写入 `installed.json`（`{version,pluginVersion,installedAt}`）记录安装时的插件版本；它只是元数据，不参与漂移判定（漂移仍按 10 个模块逐字节比对）。
 
 ## 3. 关键流程
 
@@ -84,10 +84,10 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | `absent` | 有 `app.asar`，或解包目录无桥标记 | 未启用 |
 | `legacy` | 只有旧 `dsh-cds` 标记（启用时会被剥离） | 未启用 |
 | `installed` | 无 `app.asar`，`main.js` 有标记，10 个桥模块与插件包逐字节一致 | 已启用 |
-| `outdated` | 有标记但模块缺失/内容不一致 | 需要重新启用 |
+| `outdated` | 有标记但模块缺失/内容不一致 | 需要重新启用（文案区分版本升级 / 同版本内容不一致） |
 | `unrecognized` | 不认识安装目录 / 读文件失败 | 找不到安装 |
 
-桌面 `/state` 返回：`{ok,status,enabled,installState,installDetail,legacy,layout,pending,phase,message,activeWork,canEnable,version,installRoot,hostPid,mainPid,journalUpdatedAt}`。
+桌面 `/state` 返回：`{ok,status,enabled,installState,installDetail,installedVersion,legacy,layout,pending,phase,message,activeWork,canEnable,version,installRoot,hostPid,mainPid,journalUpdatedAt}`。`installedVersion` 来自安装副本的 `installed.json`，旧安装没有该文件时为 `null`。
 
 ### `<DSH_HOME>/tray-bridge/` 文件
 

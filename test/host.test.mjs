@@ -14,7 +14,9 @@ import {
 } from "../lib/index.js";
 import { readJournal, requestFilePath, shellStateFilePath, writeJournal } from "../lib/journal.js";
 import { defaultBridgeSourceDir } from "../lib/installer.js";
-import { BRIDGE_MODULE_FILES, insertBridgeSnippet } from "../lib/install-lib.js";
+import { BRIDGE_MANIFEST_FILE, BRIDGE_MODULE_FILES, insertBridgeSnippet } from "../lib/install-lib.js";
+
+const PLUGIN_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 function tmp(t) {
   const dir = mkdtempSync(join(tmpdir(), "dsh-tray-bridge-host-"));
@@ -179,8 +181,9 @@ test("apply：注册 state/enable/poll/tray-action/health 五条路由，握手�
   assert.equal(initial.json.status, "inactive");
   assert.equal(initial.json.enabled, false);
   assert.equal(initial.json.installState, "absent");
+  assert.equal(initial.json.installedVersion, null);
   assert.equal(initial.json.canEnable, true);
-  assert.equal(initial.json.version, "0.3.3");
+  assert.equal(initial.json.version, PLUGIN_VERSION);
 
   const denied = await callRoute(
     routes.get(API_PREFIX + "/state"),
@@ -349,6 +352,10 @@ test("buildStatus：装好的桥 → active/enabled；新官方 app.asar 放回 
   mkdirSync(installedModules, { recursive: true });
   const sourceDir = defaultBridgeSourceDir();
   for (const name of BRIDGE_MODULE_FILES) copyFileSync(join(sourceDir, name), join(installedModules, name));
+  writeFileSync(
+    join(installedModules, BRIDGE_MANIFEST_FILE),
+    JSON.stringify({ version: 1, pluginVersion: PLUGIN_VERSION, installedAt: "2026-12-17T00:00:00.000Z" }),
+  );
   writeJournal(dshHome, { phase: "verified", message: null, helperPid: null });
 
   const active = buildStatus({ installRoot: root, dshHome });
@@ -356,6 +363,7 @@ test("buildStatus：装好的桥 → active/enabled；新官方 app.asar 放回 
   assert.equal(active.enabled, true);
   assert.equal(active.canEnable, false);
   assert.equal(active.installState, "installed");
+  assert.equal(active.installedVersion, PLUGIN_VERSION);
 
   // 模拟 DSH 更新：新 app.asar 放回，旧 app 目录还在。必须立刻变 inactive，且面板不自动修。
   writeFileSync(join(root, "resources", "app.asar"), "new official archive");
@@ -363,5 +371,6 @@ test("buildStatus：装好的桥 → active/enabled；新官方 app.asar 放回 
   assert.equal(afterUpdate.status, "inactive");
   assert.equal(afterUpdate.enabled, false);
   assert.equal(afterUpdate.installState, "absent");
+  assert.equal(afterUpdate.installedVersion, null);
   assert.equal(afterUpdate.canEnable, true);
 });

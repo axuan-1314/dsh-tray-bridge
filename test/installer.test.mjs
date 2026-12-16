@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
+  BRIDGE_MANIFEST_FILE,
   BRIDGE_MODULE_FILES,
 } from "../lib/install-lib.js";
 import {
@@ -27,6 +28,7 @@ import {
 
 const repoRoot = fileURLToPath(new URL("../", import.meta.url));
 const SOURCE_DIR = defaultBridgeSourceDir();
+const REPO_VERSION = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8")).version;
 
 const MAIN_SOURCE = `import { app } from "electron";
 app.whenReady().then(() => console.log("ready"));
@@ -210,7 +212,12 @@ test("packed 安装：解包、归档改名、main.js + CLI 补丁、模块复�
   assert.deepEqual(readFileSync(join(appDir, "node_modules", "native.node")), NATIVE_BYTES, "unpacked 条目取真实字节");
   assert.match(readFileSync(cliPath, "utf8"), /dsh-tray-bridge: resolve the app directory/);
   assert.match(readFileSync(hostCliPath, "utf8"), /cliSupportRoot/);
-  assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
+  const manifest = JSON.parse(readFileSync(join(appDir, "lib", "dsh-tray-bridge", BRIDGE_MANIFEST_FILE), "utf8"));
+  assert.equal(manifest.pluginVersion, REPO_VERSION);
+  assert.equal(typeof manifest.installedAt, "string");
+  const installedInfo = inspectBridge(root, SOURCE_DIR);
+  assert.equal(installedInfo.state, "installed");
+  assert.equal(installedInfo.installedVersion, REPO_VERSION);
 
   const again = installBridge(root, { sourceDir: SOURCE_DIR });
   assert.equal(again.beforeState, "installed");
@@ -291,11 +298,23 @@ test("插件升级后的漂移：模块副本不一致 → outdated；再装一�
   writeFileSync(menuPath, readFileSync(menuPath, "utf8") + "\n// local drift\n");
   const drifted = inspectBridge(root, SOURCE_DIR);
   assert.equal(drifted.state, "outdated");
+  assert.equal(drifted.installedVersion, REPO_VERSION);
   assert.deepEqual(drifted.driftedModules, ["menu.js"]);
 
   installBridge(root, { sourceDir: SOURCE_DIR });
-  assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
+  const reinstalled = inspectBridge(root, SOURCE_DIR);
+  assert.equal(reinstalled.state, "installed");
+  assert.equal(reinstalled.installedVersion, REPO_VERSION);
   assert.equal(readFileSync(menuPath, "utf8"), readFileSync(join(SOURCE_DIR, "menu.js"), "utf8"));
+});
+
+test("旧安装副本没有 installed.json：内容一致仍判 installed，installedVersion 为 null", (t) => {
+  const { root, resources } = makeFakeInstall(t);
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  rmSync(join(resources, "app", "lib", "dsh-tray-bridge", BRIDGE_MANIFEST_FILE), { force: true });
+  const info = inspectBridge(root, SOURCE_DIR);
+  assert.equal(info.state, "installed");
+  assert.equal(info.installedVersion, null);
 });
 
 test("安装中途失败：main.js 形状不认识 → 回滚，app.asar 仍在原位、内容逐字节不变", (t) => {

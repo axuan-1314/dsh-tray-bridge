@@ -11,7 +11,7 @@
 退出 DeepSeek Harness
 ```
 
-- **版本**：0.3.3（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
+- **版本**：0.3.4（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
 - **适配宿主**：DSH Desktop `>=0.3.0-0 <0.4.0`（Windows）
 - **分发**：私有 GitHub 仓库 · [Release 下载包](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) · DSH 插件市场索引
 - **许可**：MIT（见 [LICENSE](LICENSE)）
@@ -39,8 +39,8 @@
 ### 方式二：下载包安装
 
 1. 打开 [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) 下载：
-   - `dsh-tray-bridge-0.3.3.tgz` —— 可安装的 npm 包（只含运行所需文件）；
-   - `dsh-tray-bridge-0.3.3.zip` —— 完整源码包（含测试与设计文档）。
+   - `dsh-tray-bridge-0.3.4.tgz` —— 可安装的 npm 包（只含运行所需文件）；
+   - `dsh-tray-bridge-0.3.4.zip` —— 完整源码包（含测试与设计文档）。
 2. 在 DSH **插件 → 添加插件** 中填入压缩包路径或本地绝对路径安装。
 
 ### 方式三：本地开发（link）

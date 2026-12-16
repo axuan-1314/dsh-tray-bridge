@@ -231,7 +231,7 @@ window.__ModuleLoader__.load({
         return "正在启用：DSH 会退出，安装托盘桥后自动重新打开。请稍候…";
       }
       if (snap.status === "outdated") {
-        return "插件更新过，安装副本与当前版本不一致。重新启用后才会用上新版托盘桥。";
+        return outdatedReason(snap);
       }
       if (snap.status === "unrecognized") {
         return "找不到 DSH 桌面版的安装目录。请确认是在官方 Windows 桌面版里使用本插件。";
@@ -240,6 +240,19 @@ window.__ModuleLoader__.load({
         return "未启用。上次启用没有完成" + (snap.message ? "：" + snap.message : "。可以重新尝试。");
       }
       return "未启用。点击下面的按钮后，DSH 会退出、安装托盘桥、再自动打开。";
+    }
+
+    /** outdated 的说明：有已装副本版本时区分「版本升级」与「同版本内容不一致」。 */
+    function outdatedReason(snap) {
+      const installed = typeof snap?.installedVersion === "string" && snap.installedVersion.length > 0 ? snap.installedVersion : null;
+      const current = typeof snap?.version === "string" && snap.version.length > 0 ? snap.version : null;
+      if (installed !== null && current !== null && installed === current) {
+        return "版本号同为 " + current + "，但安装副本与当前源码内容不一致（源码改动后没有升版本号）。重新启用后才会用上新版托盘桥。";
+      }
+      if (installed !== null && current !== null) {
+        return "已安装副本是 " + installed + "，当前插件是 " + current + "。重新启用后才会用上新版托盘桥。";
+      }
+      return "插件更新过，安装副本与当前版本不一致。重新启用后才会用上新版托盘桥。";
     }
 
     function isTrayBridgeSubject(subject) {
@@ -277,7 +290,7 @@ window.__ModuleLoader__.load({
       if (status === "outdated") {
         return {
           title: "托盘桥需要重新启用",
-          body: "插件已更新，安装目录里的壳内桥还是旧版本。重新启用后才会用上新版托盘桥。",
+          body: outdatedReason(snap),
           actionLabel: "重新启用托盘桥并重启 DSH",
         };
       }
@@ -728,7 +741,10 @@ window.__ModuleLoader__.load({
             ? h("div", { className: "dtb-error", role: "alert" }, control.actionError)
             : null,
           snap !== null
-            ? h("p", { className: "dtb-meta" }, "版本 " + String(snap.version ?? "?") + " · 安装状态 " + String(snap.installState ?? "?"))
+            ? h("p", { className: "dtb-meta" },
+                "版本 " + String(snap.version ?? "?") +
+                (typeof snap.installedVersion === "string" && snap.installedVersion.length > 0 ? " · 已装副本 " + snap.installedVersion : "") +
+                " · 安装状态 " + String(snap.installState ?? "?"))
             : null,
         ),
       );
@@ -801,6 +817,7 @@ window.__ModuleLoader__.load({
         executeAction,
         resolveUiWorkspace,
         statusBody,
+        outdatedReason,
         webBadgeFor,
         interpretActionResponse,
         markEnablePending,
