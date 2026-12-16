@@ -56,6 +56,16 @@ export function createTrayGate(deps) {
     }
   }
 
+  function trayDestroyed() {
+    return tray !== null && typeof tray.isDestroyed === "function" && tray.isDestroyed() === true;
+  }
+
+  function forgetTray() {
+    tray = null;
+    stockMenu = null;
+    active = null;
+  }
+
   // 真正把某状态呈现到托盘的唯一出口。抛错时不会把 active 当成功；由调用方兜底。
   function present(nextActive) {
     if (nextActive) {
@@ -111,6 +121,10 @@ export function createTrayGate(deps) {
   /** 轮询入口：只在读到的 active 状态与上次不同且已有官方菜单时换菜单。 */
   function refresh() {
     if (tray === null || stockMenu === null) return false;
+    if (trayDestroyed()) {
+      forgetTray();
+      return false;
+    }
     const next = readNow();
     if (next === active) return false;
     try {

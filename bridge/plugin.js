@@ -33,8 +33,8 @@ import { APP_USER_MODEL_ID, installRuntimeHooks } from "./runtime.js";
 import { createRestartIntent } from "./restart-intent.js";
 import { parseShellState, shellStatePath } from "./state.js";
 import { createTrayGate, TRAY_GATE_POLL_MS } from "./tray-gate.js";
-import { chooseWebEntry, isPidAlive, parseWebServiceState, webServiceStatePath } from "./web-service-state.js";
-import { launchWebServiceSync, requestGracefulStopSync } from "./web-service-control.js";
+import { chooseWebEntry, isPidAlive, parseWebServiceState, probeHttpUrl, webServiceStatePath } from "./web-service-state.js";
+import { launchWebService, requestGracefulStopSync } from "./web-service-control.js";
 
 const require = createRequire(import.meta.url);
 const LOG_PREFIX = "[dsh-tray-bridge]";
@@ -147,20 +147,8 @@ async function readLiveWebServiceState() {
   }
   const state = parseWebServiceState(raw);
   if (state === null || !isPidAlive(state.pid)) return null;
-  try {
-    const response = await fetch(state.origin, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(WEB_SERVICE_PROBE_TIMEOUT_MS),
-    });
-    try {
-      await response.body?.cancel();
-    } catch {
-      /* 探活只看有没有 HTTP 应答，body 取消失败不影响结论 */
-    }
-    return state;
-  } catch {
-    return null;
-  }
+  const ok = await probeHttpUrl(state.origin, WEB_SERVICE_PROBE_TIMEOUT_MS);
+  return ok ? state : null;
 }
 
 async function postAction(state, action) {
@@ -216,7 +204,7 @@ let webStartInFlight = null;
 function startWebServiceForOpen() {
   if (webStartInFlight !== null) return webStartInFlight;
   webStartInFlight = (async () => {
-    const launched = launchWebServiceSync();
+    const launched = await launchWebService();
     if (!launched.ok) {
       bridgeLog.error(LOG_PREFIX + " web service launch failed: " + launched.error);
       return { state: null, error: launched.error };

@@ -12,6 +12,8 @@
 // 文件名与 service/、scripts/、lib/web-service-host.js 的读写方必须一致（测试校验）。
 // ═══════════════════════════════════════════════════════════════════════════════
 
+import { get as httpGet } from "node:http";
+import { get as httpsGet } from "node:https";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -90,6 +92,56 @@ export function parseWebServiceStopRequest(text) {
 
 export function isLoopbackHostname(hostname) {
   return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]" || hostname === "::1";
+}
+
+/** HTTP 探活（不走 WHATWG fetch，避免 6000/10080 等禁用端口直接拒绝）。收到 HTTP 响应头即 true；永不 reject。 */
+export function probeHttpUrl(value, timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    let url;
+    try {
+      url = new URL(value);
+      if (url.protocol !== "http:" && url.protocol !== "https:") return resolve(false);
+    } catch {
+      return resolve(false);
+    }
+    const getter = url.protocol === "https:" ? httpsGet : httpGet;
+    let settled = false;
+    let timer = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      resolve(ok);
+    };
+    let req;
+    try {
+      req = getter(url, { timeout: timeoutMs }, (res) => {
+        res.resume();
+        finish(true);
+      });
+    } catch {
+      finish(false);
+      return;
+    }
+    timer = setTimeout(() => {
+      try {
+        req.destroy();
+      } catch {
+        /* ignore */
+      }
+      finish(false);
+    }, timeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+    req.on("timeout", () => {
+      try {
+        req.destroy();
+      } catch {
+        /* ignore */
+      }
+      finish(false);
+    });
+    req.on("error", () => finish(false));
+  });
 }
 
 /** process.kill(pid, 0) 判活：ESRCH → 死；EPERM → 活（同用户几乎不出现，按活算）。 */

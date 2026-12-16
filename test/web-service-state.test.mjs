@@ -3,6 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync } from "node:fs";
+import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -11,6 +12,7 @@ import {
   chooseWebEntry,
   isPidAlive,
   parseWebServiceState,
+  probeHttpUrl,
   webServiceStatePath,
   webServiceStatePathFor,
 } from "../bridge/web-service-state.js";
@@ -96,4 +98,67 @@ test("⑤ 浏览器入口选择：网页版优先，其次桌面宿主，都没�
     origin: desktop.origin,
   });
   assert.equal(chooseWebEntry(null, null), null);
+});
+
+test("⑥ probeHttpUrl：普通 HTTP 服务返回 true，关闭端口返回 false，永不 reject", async (t) => {
+  const server = createServer((req, res) => {
+    res.statusCode = 401;
+    res.end("no");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    server.closeAllConnections?.();
+    return new Promise((resolve) => server.close(resolve));
+  });
+  const port = server.address().port;
+  assert.equal(await probeHttpUrl("http://127.0.0.1:" + port), true, "401 也算有应答");
+
+  // 刚关闭的端口：连接被拒绝 → false
+  const closed = createServer();
+  await new Promise((resolve) => closed.listen(0, "127.0.0.1", resolve));
+  const closedPort = closed.address().port;
+  await new Promise((resolve) => closed.close(resolve));
+  assert.equal(await probeHttpUrl("http://127.0.0.1:" + closedPort), false);
+
+  // 坏输入 / 非 http(s)：直接 false，不抛异常
+  for (const value of ["", "not a url", null, undefined, "ftp://127.0.0.1:1", "file:///c:/x"]) {
+    assert.equal(await probeHttpUrl(value), false, `应返回 false：${String(value)}`);
+  }
+
+  // 只建连不应答：超时 → false（不挂起）
+  const sockets = new Set();
+  const silent = createServer(() => {});
+  silent.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise((resolve) => silent.listen(0, "127.0.0.1", resolve));
+  t.after(() => {
+    for (const socket of sockets) socket.destroy();
+    return new Promise((resolve) => silent.close(resolve));
+  });
+  assert.equal(await probeHttpUrl("http://127.0.0.1:" + silent.address().port, 150), false);
+
+  // 6000 是 WHATWG fetch 禁用端口：node:http 探活不受限（端口被占则跳过该子断言）
+  let sixThousand = null;
+  try {
+    const candidate = createServer((req, res) => {
+      res.statusCode = 200;
+      res.end("ok");
+    });
+    await new Promise((resolve, reject) => {
+      candidate.once("error", reject);
+      candidate.listen(6000, "127.0.0.1", resolve);
+    });
+    sixThousand = candidate;
+  } catch {
+    sixThousand = null;
+  }
+  if (sixThousand !== null) {
+    t.after(() => {
+      sixThousand.closeAllConnections?.();
+      return new Promise((resolve) => sixThousand.close(resolve));
+    });
+    assert.equal(await probeHttpUrl("http://127.0.0.1:6000"), true, "6000 端口不被 WHATWG 禁用端口限制");
+  }
 });

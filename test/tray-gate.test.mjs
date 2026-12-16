@@ -136,3 +136,32 @@ test("active 时 buildMenu/decorate 抛错：handle 仍返回 true 并回退原�
   assert.equal(gate.snapshot().active, true);
   assert.notEqual(applied[applied.length - 1], stock);
 });
+
+test("Tray 已销毁：refresh 静默清理引用，不再对死 Tray 调 apply/打 ERROR", () => {
+  const h = harness();
+  let destroyed = false;
+  const liveTray = { id: "desktop-tray", isDestroyed: () => destroyed };
+  const stock = cloneMenu(stockItems());
+  assert.equal(h.gate.handle(liveTray, stock), true);
+  h.setActive(true);
+  assert.equal(h.gate.refresh(), true);
+  const appliedBefore = h.applied.length;
+  const logsBefore = h.logs.length;
+
+  destroyed = true;
+  assert.equal(h.gate.refresh(), false);
+  assert.equal(h.applied.length, appliedBefore, "不能对已销毁 Tray 调 apply");
+  const freshLogs = h.logs.slice(logsBefore).map((l) => l.message).join("\n");
+  assert.doesNotMatch(freshLogs, /refresh failed|Tray is destroyed/i);
+  assert.equal(h.gate.snapshot().hasTray, false);
+  assert.equal(h.gate.snapshot().hasStockMenu, false);
+
+  // 之后用新 Tray 调 handle 仍正常
+  h.setActive(false);
+  const nextTray = { id: "desktop-tray-2", isDestroyed: () => false };
+  const nextStock = cloneMenu(stockItems());
+  assert.equal(h.gate.handle(nextTray, nextStock), true);
+  assert.equal(h.gate.snapshot().hasTray, true);
+  assert.equal(h.applied[h.applied.length - 1].tray, nextTray);
+  assert.equal(h.applied[h.applied.length - 1].menu, nextStock);
+});
