@@ -622,3 +622,559 @@ test("apply（web profile）：/state 检测返回前已清理则不再注册 se
     globalThis.fetch = originalFetch;
   }
 });
+
+// ── 测试用 React hook runtime：真正执行组件、支持重渲染与 effect cleanup ────────
+function createHookRuntime() {
+  const Fragment = Symbol("Fragment");
+  const instances = new Map();
+  let visited = new Set();
+  let rendering = null;
+  let pendingEffects = [];
+  let lastTree = null;
+  let rootElement = null;
+  let mounted = false;
+  let scheduled = false;
+
+  function depsChanged(prev, next) {
+    if (!Array.isArray(prev) || !Array.isArray(next)) return true;
+    if (prev.length !== next.length) return true;
+    for (let i = 0; i < prev.length; i += 1) {
+      if (!Object.is(prev[i], next[i])) return true;
+    }
+    return false;
+  }
+
+  function createElement(type, props, ...children) {
+    const finalProps = { ...(props ?? {}) };
+    if (children.length === 1) finalProps.children = children[0];
+    else if (children.length > 1) finalProps.children = children;
+    return { type, props: finalProps };
+  }
+
+  function hookSlot() {
+    const inst = rendering;
+    const idx = inst.index;
+    inst.index += 1;
+    return { inst, idx, slot: inst.hooks[idx] };
+  }
+
+  function unmountInstance(inst) {
+    for (const hook of inst.hooks) {
+      if (hook && hook.kind === "effect" && typeof hook.cleanup === "function") {
+        const cleanup = hook.cleanup;
+        hook.cleanup = null;
+        try {
+          cleanup();
+        } catch {
+          /* 单个 cleanup 异常不影响其余清理 */
+        }
+      }
+    }
+    instances.delete(inst.path);
+  }
+
+  function scheduleRender() {
+    if (!mounted || scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      if (!scheduled) return;
+      scheduled = false;
+      if (mounted) render();
+    });
+  }
+
+  const React = {
+    Fragment,
+    createElement,
+    useState(initial) {
+      const { inst, idx, slot } = hookSlot();
+      if (!slot || slot.kind !== "state") {
+        inst.hooks[idx] = { kind: "state", value: typeof initial === "function" ? initial() : initial };
+      }
+      const hook = inst.hooks[idx];
+      const setState = (update) => {
+        if (!instances.has(inst.path)) return;
+        const next = typeof update === "function" ? update(hook.value) : update;
+        if (Object.is(next, hook.value)) return;
+        hook.value = next;
+        scheduleRender();
+      };
+      return [hook.value, setState];
+    },
+    useRef(initial) {
+      const { inst, idx, slot } = hookSlot();
+      if (!slot || slot.kind !== "ref") inst.hooks[idx] = { kind: "ref", current: initial };
+      return inst.hooks[idx];
+    },
+    useCallback(fn, deps) {
+      const { inst, idx, slot } = hookSlot();
+      if (!slot || slot.kind !== "callback" || depsChanged(slot.deps, deps)) {
+        inst.hooks[idx] = { kind: "callback", fn, deps };
+      }
+      return inst.hooks[idx].fn;
+    },
+    useEffect(effect, deps) {
+      const { inst, idx, slot } = hookSlot();
+      if (!slot || slot.kind !== "effect") {
+        inst.hooks[idx] = { kind: "effect", deps, cleanup: null };
+        pendingEffects.push({ inst, idx, effect, prevCleanup: null });
+      } else if (depsChanged(slot.deps, deps)) {
+        const prevCleanup = slot.cleanup;
+        slot.deps = deps;
+        slot.cleanup = null;
+        pendingEffects.push({ inst, idx, effect, prevCleanup });
+      }
+    },
+  };
+
+  function getInstance(path, type) {
+    let inst = instances.get(path);
+    if (!inst || inst.type !== type) {
+      if (inst) unmountInstance(inst);
+      inst = { path, type, hooks: [], index: 0 };
+      instances.set(path, inst);
+    }
+    return inst;
+  }
+
+  function expandChildren(children, path, out) {
+    if (children === null || children === undefined || typeof children === "boolean") return;
+    if (Array.isArray(children)) {
+      for (let i = 0; i < children.length; i += 1) expandNode(children[i], `${path}.${i}`, out);
+      return;
+    }
+    expandNode(children, path, out);
+  }
+
+  function expandNode(element, path, out) {
+    if (element === null || element === undefined || typeof element === "boolean") return;
+    if (typeof element === "string" || typeof element === "number") {
+      out.push({ text: String(element) });
+      return;
+    }
+    if (Array.isArray(element)) {
+      expandChildren(element, path, out);
+      return;
+    }
+    if (typeof element !== "object") return;
+    if (element.type === Fragment) {
+      expandChildren(element.props?.children, `${path}F`, out);
+      return;
+    }
+    if (typeof element.type === "function") {
+      const inst = getInstance(path, element.type);
+      visited.add(inst);
+      const previous = rendering;
+      rendering = inst;
+      inst.index = 0;
+      let output;
+      try {
+        output = element.type(element.props);
+      } finally {
+        rendering = previous;
+      }
+      expandChildren(output, `${path}/${element.type.name || "fn"}`, out);
+      return;
+    }
+    const node = { tag: String(element.type), props: element.props ?? {}, children: [] };
+    out.push(node);
+    expandChildren(element.props?.children, `${path}/${String(element.type)}`, node.children);
+  }
+
+  function render() {
+    if (!mounted) return;
+    pendingEffects = [];
+    visited = new Set();
+    const out = [];
+    expandNode(rootElement, "root", out);
+    const effectsToRun = pendingEffects;
+    pendingEffects = [];
+    for (const inst of [...instances.values()]) {
+      if (!visited.has(inst)) unmountInstance(inst);
+    }
+    lastTree = out;
+    for (const item of effectsToRun) {
+      if (typeof item.prevCleanup === "function") {
+        try {
+          item.prevCleanup();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+    for (const item of effectsToRun) {
+      if (!instances.has(item.inst.path)) continue;
+      const slot = item.inst.hooks[item.idx];
+      if (!slot || slot.kind !== "effect") continue;
+      const cleanup = item.effect();
+      slot.cleanup = typeof cleanup === "function" ? cleanup : null;
+    }
+  }
+
+  function mount(component, props) {
+    if (mounted) throw new Error("hook runtime already mounted");
+    mounted = true;
+    rootElement = createElement(component, props ?? {});
+    render();
+    return {
+      tree: () => lastTree,
+      unmount() {
+        if (!mounted) return;
+        mounted = false;
+        scheduled = false;
+        rootElement = null;
+        for (const inst of [...instances.values()]) unmountInstance(inst);
+        instances.clear();
+        visited = new Set();
+        pendingEffects = [];
+        lastTree = null;
+      },
+    };
+  }
+
+  return { React, mount };
+}
+
+function collectText(nodes) {
+  let out = "";
+  for (const node of nodes) {
+    if (typeof node.text === "string") out += node.text;
+    else out += collectText(node.children ?? []);
+  }
+  return out;
+}
+
+function collectNodes(nodes, predicate, found = []) {
+  for (const node of nodes) {
+    if (typeof node.text === "string") continue;
+    if (predicate(node)) found.push(node);
+    if (Array.isArray(node.children)) collectNodes(node.children, predicate, found);
+  }
+  return found;
+}
+
+/**
+ * 每个组件用例都用 spec.factory(harness.React) 新建独立模块实例（getBridgeStore 是模块级单例），
+ * 并把 setInterval/clearInterval 换成可控假定时器，避免 2s 轮询定时器挂起测试进程或跨用例串扰。
+ */
+async function setupEntry(t, componentName, props, handler) {
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const intervals = [];
+  const cleared = [];
+  const requests = [];
+  globalThis.setInterval = (fn, ms) => {
+    const handle = { fn, ms };
+    intervals.push(handle);
+    return handle;
+  };
+  globalThis.clearInterval = (handle) => {
+    cleared.push(handle);
+  };
+  globalThis.fetch = async (url, init) => {
+    const request = { url: String(url), init: init ?? {} };
+    requests.push(request);
+    const reply = (await handler(request)) ?? {};
+    const status = typeof reply.status === "number" ? reply.status : 200;
+    return {
+      ok: typeof reply.ok === "boolean" ? reply.ok : status >= 200 && status < 300,
+      status,
+      json: async () => reply.body ?? null,
+    };
+  };
+  const harness = createHookRuntime();
+  const fresh = spec.factory((name) => {
+    if (name === "react") return harness.React;
+    throw new Error("unexpected require: " + name);
+  });
+  let mounted = null;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      mounted?.unmount();
+    } catch {
+      /* ignore */
+    }
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
+  };
+  t.after(cleanup);
+  try {
+    mounted = harness.mount(fresh.__pure[componentName], props ?? {});
+    await flush();
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+  return {
+    mod: fresh,
+    requests,
+    intervals,
+    cleared,
+    cleanup,
+    tree: () => mounted.tree() ?? [],
+    text: () => collectText(mounted.tree() ?? []),
+    byAttr(attr) {
+      return collectNodes(mounted.tree() ?? [], (node) => node.props != null && node.props[attr] !== undefined);
+    },
+    async settle() {
+      await flush();
+      await flush();
+    },
+  };
+}
+
+test("WebServiceSection：渲染服务状态与退出按钮，点击触发 POST /web/shutdown，卸载清理轮询定时器", async (t) => {
+  const ctx = await setupEntry(t, "WebServiceSection", {}, (request) => {
+    if (request.url.endsWith("/state")) {
+      return {
+        status: 200,
+        body: { ok: true, mode: "web", status: "web", activeWork: 0, version: "0.3.5", pid: 4321 },
+      };
+    }
+    if (request.url.endsWith("/web/shutdown")) {
+      return { status: 200, body: { ok: true } };
+    }
+    throw new Error("unexpected request: " + request.url);
+  });
+
+  assert.equal(ctx.requests.length, 1, "挂载后只发一次 /state");
+  assert.match(ctx.requests[0].url, /\/api\/dsh-tray-bridge\/state$/);
+  assert.equal(ctx.text().includes("网页版服务"), true);
+  assert.equal(ctx.text().includes("退出网页版服务"), true);
+  assert.equal(ctx.text().includes("网页版服务正在运行"), true);
+  const [shutdownButton] = ctx.byAttr("data-dtb-web-shutdown");
+  assert.ok(shutdownButton, "主退出按钮可见");
+  assert.equal(ctx.byAttr("data-dtb-web-force").length, 0);
+
+  shutdownButton.props.onClick();
+  await ctx.settle();
+  const shutdownRequests = ctx.requests.filter((r) => r.url.endsWith("/web/shutdown"));
+  assert.equal(shutdownRequests.length, 1);
+  assert.equal(shutdownRequests[0].url, "/api/dsh-tray-bridge/web/shutdown");
+  assert.equal(shutdownRequests[0].init.method, "POST");
+  assert.deepEqual(JSON.parse(shutdownRequests[0].init.body), { force: false });
+  assert.equal(ctx.text().includes("正在退出…"), true, "停止中显示进行时文案");
+
+  assert.equal(ctx.intervals.length, 1);
+  assert.equal(ctx.intervals[0].ms, 2000);
+  ctx.cleanup();
+  assert.deepEqual(ctx.cleared, [ctx.intervals[0]], "卸载时清理 /state 轮询定时器");
+});
+
+test("WebServiceSection：409 active-work 出现 data-dtb-web-force 且主退出隐藏；确认后 force=true 重发", async (t) => {
+  let shutdownCalls = 0;
+  const ctx = await setupEntry(t, "WebServiceSection", {}, (request) => {
+    if (request.url.endsWith("/state")) {
+      return {
+        status: 200,
+        body: { ok: true, mode: "web", status: "web", activeWork: 2, version: "0.3.5", pid: 4321 },
+      };
+    }
+    if (request.url.endsWith("/web/shutdown")) {
+      shutdownCalls += 1;
+      if (shutdownCalls === 1) {
+        return {
+          status: 409,
+          ok: false,
+          body: { ok: false, reason: "active-work", activeWork: 2, message: "还有 2 个活跃任务，退出会中断它们。" },
+        };
+      }
+      return { status: 200, body: { ok: true } };
+    }
+    throw new Error("unexpected request: " + request.url);
+  });
+
+  assert.equal(ctx.text().includes("当前有 2 个活跃任务"), true);
+  const [shutdownButton] = ctx.byAttr("data-dtb-web-shutdown");
+  assert.ok(shutdownButton);
+  shutdownButton.props.onClick();
+  await ctx.settle();
+
+  assert.equal(ctx.byAttr("data-dtb-web-shutdown").length, 0, "确认区出现时主退出按钮隐藏");
+  const [forceButton] = ctx.byAttr("data-dtb-web-force");
+  assert.ok(forceButton, "409 active-work 后显示确认按钮");
+  assert.equal(ctx.text().includes("还有 2 个活跃任务，退出会中断它们。"), true);
+  assert.equal(ctx.text().includes("仍然退出"), true);
+
+  forceButton.props.onClick();
+  await ctx.settle();
+  const shutdownRequests = ctx.requests.filter((r) => r.url.endsWith("/web/shutdown"));
+  assert.equal(shutdownRequests.length, 2);
+  assert.deepEqual(JSON.parse(shutdownRequests[0].init.body), { force: false });
+  assert.deepEqual(JSON.parse(shutdownRequests[1].init.body), { force: true });
+  assert.equal(ctx.text().includes("正在退出网页版服务，本页面连接将断开。"), true);
+});
+
+test("DetailBadgeEntry：非托盘桥 subject 返回 null 且不轮询", async (t) => {
+  const ctx = await setupEntry(
+    t,
+    "DetailBadgeEntry",
+    { subject: { kind: "bundle", pkg: { name: "other-plugin" } } },
+    () => {
+      throw new Error("非托盘桥 subject 不应发请求");
+    },
+  );
+  assert.deepEqual(ctx.tree(), []);
+  assert.equal(ctx.requests.length, 0);
+  assert.equal(ctx.intervals.length, 0);
+});
+
+test("DetailBadgeEntry：托盘桥 subject active 渲染徽章，outdated 渲染「需要重新启用」", async (t) => {
+  const subject = { kind: "bundle", pkg: { name: "dsh-tray-bridge" } };
+
+  const active = await setupEntry(t, "DetailBadgeEntry", { subject }, (request) => {
+    if (request.url.endsWith("/state")) {
+      return { status: 200, body: { ok: true, status: "active", version: "0.3.5" } };
+    }
+    throw new Error("unexpected request: " + request.url);
+  });
+  const [activeBadge] = active.byAttr("data-dtb-detail-badge");
+  assert.ok(activeBadge, "active 徽章可见");
+  assert.equal(activeBadge.props["data-dtb-detail-badge"], "active");
+  assert.equal(activeBadge.props.className, "dtb-badge dtb-badgeOn");
+  assert.equal(active.text().includes("壳内桥已启用"), true);
+  active.cleanup();
+
+  const outdated = await setupEntry(t, "DetailBadgeEntry", { subject }, (request) => {
+    if (request.url.endsWith("/state")) {
+      return {
+        status: 200,
+        body: { ok: true, status: "outdated", version: "0.3.5", installedVersion: "0.3.4" },
+      };
+    }
+    throw new Error("unexpected request: " + request.url);
+  });
+  const [warnBadge] = outdated.byAttr("data-dtb-detail-badge");
+  assert.ok(warnBadge, "outdated 徽章可见");
+  assert.equal(warnBadge.props["data-dtb-detail-badge"], "outdated");
+  assert.equal(warnBadge.props.className, "dtb-badge dtb-badgeWarn");
+  assert.equal(outdated.text().includes("需要重新启用"), true);
+  outdated.cleanup();
+});
+
+test("DetailSectionEntry：非托盘桥 subject 返回 null 且不轮询", async (t) => {
+  const ctx = await setupEntry(
+    t,
+    "DetailSectionEntry",
+    { subject: { kind: "row", pkg: { name: "other-plugin" }, row: { rowId: "other" } } },
+    () => {
+      throw new Error("非托盘桥 subject 不应发请求");
+    },
+  );
+  assert.deepEqual(ctx.tree(), []);
+  assert.equal(ctx.requests.length, 0);
+  assert.equal(ctx.intervals.length, 0);
+});
+
+test("DetailSectionEntry：active 渲染已启用文案且无启用按钮", async (t) => {
+  const ctx = await setupEntry(
+    t,
+    "DetailSectionEntry",
+    { subject: { kind: "bundle", pkg: { name: "dsh-tray-bridge" } } },
+    (request) => {
+      if (request.url.endsWith("/state")) {
+        return { status: 200, body: { ok: true, status: "active", version: "0.3.5" } };
+      }
+      throw new Error("unexpected request: " + request.url);
+    },
+  );
+  assert.equal(ctx.byAttr("data-dtb-detail-section").length, 1);
+  assert.equal(
+    ctx.text().includes("已启用。官方托盘现在多了三项：新建会话、在浏览器打开 GUI、重启 DeepSeek Harness。"),
+    true,
+  );
+  assert.equal(ctx.byAttr("data-dtb-detail-enable").length, 0, "active 不显示启用按钮");
+});
+
+test("DetailSectionEntry：outdated 渲染 /重新启用/ 与启用按钮，点击 POST /enable", async (t) => {
+  const ctx = await setupEntry(
+    t,
+    "DetailSectionEntry",
+    { subject: { kind: "bundle", pkg: { name: "dsh-tray-bridge" } } },
+    (request) => {
+      if (request.url.endsWith("/state")) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            status: "outdated",
+            version: "0.3.5",
+            installedVersion: "0.3.4",
+            activeWork: 0,
+            canEnable: true,
+            installState: "outdated",
+          },
+        };
+      }
+      if (request.url.endsWith("/enable")) {
+        return { status: 200, body: { ok: true, pending: true, message: "正在启用" } };
+      }
+      throw new Error("unexpected request: " + request.url);
+    },
+  );
+
+  assert.match(ctx.text(), /重新启用/);
+  assert.equal(
+    ctx.text().includes("已安装副本是 0.3.4，当前插件是 0.3.5。重新启用后才会用上新版托盘桥。"),
+    true,
+  );
+  assert.equal(ctx.text().includes("重新启用托盘桥并重启 DSH"), true);
+  const [enableButton] = ctx.byAttr("data-dtb-detail-enable");
+  assert.ok(enableButton, "outdated 显示启用按钮");
+
+  enableButton.props.onClick();
+  await ctx.settle();
+  const enableRequests = ctx.requests.filter((r) => r.url.endsWith("/enable"));
+  assert.equal(enableRequests.length, 1);
+  assert.equal(enableRequests[0].url, "/api/dsh-tray-bridge/enable");
+  assert.equal(enableRequests[0].init.method, "POST");
+  assert.deepEqual(JSON.parse(enableRequests[0].init.body), { force: false });
+  assert.equal(ctx.text().includes("正在启用：DSH 会退出，安装托盘桥后自动重新打开。请稍候…"), true);
+});
+
+test("ActivationEntry：packageName 非 dsh-tray-bridge 返回 null 且不轮询", async (t) => {
+  const ctx = await setupEntry(t, "ActivationEntry", { packageName: "other-plugin" }, () => {
+    throw new Error("非匹配 packageName 不应发请求");
+  });
+  assert.deepEqual(ctx.tree(), []);
+  assert.equal(ctx.requests.length, 0);
+  assert.equal(ctx.intervals.length, 0);
+});
+
+test("ActivationEntry：匹配且 inactive 渲染弹窗与启用按钮，点击 POST /enable", async (t) => {
+  const ctx = await setupEntry(t, "ActivationEntry", { packageName: "dsh-tray-bridge" }, (request) => {
+    if (request.url.endsWith("/state")) {
+      return {
+        status: 200,
+        body: { ok: true, status: "inactive", canEnable: true, version: "0.3.5", activeWork: 0 },
+      };
+    }
+    if (request.url.endsWith("/enable")) {
+      return { status: 200, body: { ok: true, pending: true, message: "正在启用" } };
+    }
+    throw new Error("unexpected request: " + request.url);
+  });
+
+  const [backdrop] = ctx.byAttr("data-dtb-activation");
+  assert.ok(backdrop, "弹窗背板可见");
+  assert.equal(backdrop.props["data-dtb-activation"], "inactive");
+  assert.equal(ctx.text().includes("托盘桥还需要启用壳内桥"), true);
+  assert.equal(ctx.text().includes("托盘桥插件已启用，但壳内桥还没装进 DSH"), true);
+  assert.equal(ctx.text().includes("启用托盘桥并重启 DSH"), true);
+  const [enableButton] = ctx.byAttr("data-dtb-activation-enable");
+  assert.ok(enableButton, "inactive 显示启用按钮");
+
+  enableButton.props.onClick();
+  await ctx.settle();
+  const enableRequests = ctx.requests.filter((r) => r.url.endsWith("/enable"));
+  assert.equal(enableRequests.length, 1);
+  assert.equal(enableRequests[0].url, "/api/dsh-tray-bridge/enable");
+  assert.equal(enableRequests[0].init.method, "POST");
+  assert.deepEqual(JSON.parse(enableRequests[0].init.body), { force: false });
+  assert.equal(ctx.text().includes("正在启用托盘桥…"), true);
+});

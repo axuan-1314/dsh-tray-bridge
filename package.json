@@ -34,7 +34,7 @@
     "lib",
     "bridge",
     "service",
-    "scripts",
+    "scripts/web-service.mjs",
     "client.js",
     "cordis.patch.yml",
     "locale",
@@ -46,7 +46,7 @@
     "icon.svg"
   ],
   "scripts": {
-    "test": "node --test \"test/*.test.mjs\"",
+    "test": "node scripts/check.mjs && node --test \"test/*.test.mjs\"",
     "check": "node scripts/check.mjs"
   },
   "engines": {

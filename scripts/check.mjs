@@ -1,18 +1,29 @@
 // dsh-tray-bridge / scripts/check.mjs —— 语法 + JSON 自检（node scripts/check.mjs）
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // 以脚本所在仓库为根，而不是 cwd：在别处调用不能出现「0 files 误判」。
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const skip = new Set(["node_modules", ".git"]);
+const skip = new Set(["node_modules", ".git", ".cache"]);
+// 本地忽略的示例目录不参与校验：主仓库带 docs/examples/*.json 与干净 worktree 结果一致。
+const skipRel = "docs/examples";
+function toPosix(rel) {
+  return rel.split(sep).join("/");
+}
 function* walk(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (skip.has(entry.name)) continue;
     const full = join(dir, entry.name);
-    if (entry.isDirectory()) yield* walk(full);
-    else if (entry.isFile()) yield full;
+    const rel = toPosix(relative(root, full));
+    if (entry.isDirectory()) {
+      if (rel === skipRel) continue;
+      yield* walk(full);
+    } else if (entry.isFile()) {
+      if (rel.startsWith(skipRel + "/")) continue;
+      yield full;
+    }
   }
 }
 

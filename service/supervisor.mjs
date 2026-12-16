@@ -29,7 +29,8 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import {
@@ -69,7 +70,7 @@ function atomicWriteJson(path, value) {
   }
 }
 
-function createLog(logPath) {
+export function createLog(logPath) {
   function append(level, message) {
     try {
       if (existsSync(logPath) && statSync(logPath).size > LOG_MAX_BYTES) {
@@ -92,7 +93,7 @@ function createLog(logPath) {
   };
 }
 
-function loadConfig(argv) {
+export function loadConfig(argv) {
   const { values } = parseArgs({ args: argv, options: { config: { type: "string" } } });
   if (typeof values.config !== "string" || values.config.length === 0) {
     throw new Error("usage: node service/supervisor.mjs --config <web-service-config.json>");
@@ -277,17 +278,22 @@ function fallbackLogPath() {
   return webServiceLogPathFor(resolveDshHomeFromEnv());
 }
 
-try {
-  main();
-} catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`dsh-web-launcher: ${message}`);
+// ── CLI 入口（被 spawn 时）。import 模块做测试不会触发 main / 写日志。 ──────────
+const HERE = fileURLToPath(import.meta.url);
+const invoked = process.argv[1] ? resolve(process.argv[1]).toLowerCase() : "";
+if (invoked !== "" && invoked === resolve(HERE).toLowerCase()) {
   try {
-    const logPath = fallbackLogPath();
-    mkdirSync(dirname(logPath), { recursive: true });
-    createLog(logPath).error(`startup failed: ${message}`);
-  } catch {
-    /* 日志不可写不掩盖原始错误 */
+    main();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`dsh-web-launcher: ${message}`);
+    try {
+      const logPath = fallbackLogPath();
+      mkdirSync(dirname(logPath), { recursive: true });
+      createLog(logPath).error(`startup failed: ${message}`);
+    } catch {
+      /* 日志不可写不掩盖原始错误 */
+    }
+    process.exitCode = 1;
   }
-  process.exitCode = 1;
 }
