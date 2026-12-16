@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -186,6 +187,19 @@ test("extractAsar：官方 0.3.0-rc.2 asar header 的 offset 为数字字符串�
   assert.equal(readFileSync(join(out, "dir", "b.json"), "utf8"), '{"x":1}');
 });
 
+test("extractAsar：截断归档抛错而不是零填充", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dsh-tray-bridge-truncated-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const asar = join(root, "app.asar");
+  writeFileSync(asar, buildAsar([{ path: "lib/main.js", data: Buffer.alloc(200, 0x61) }]));
+  const headerSize = readFileSync(asar).readUInt32LE(4);
+  const contentBase = 8 + headerSize;
+  truncateSync(asar, contentBase + 25);
+  const out = join(root, "out");
+  assert.throws(() => extractAsar(asar, out), /truncated asar entry|short read/);
+  assert.equal(existsSync(join(out, "lib", "main.js")), false);
+});
+
 test("packed 安装：解包、归档改名、main.js + CLI 补丁、模块复制、幂等重跑", (t) => {
   const { root, resources } = makeFakeInstall(t);
   const asarPath = join(resources, "app.asar");
@@ -315,6 +329,41 @@ test("旧安装副本没有 installed.json：内容一致仍判 installed，inst
   const info = inspectBridge(root, SOURCE_DIR);
   assert.equal(info.state, "installed");
   assert.equal(info.installedVersion, null);
+});
+
+test("重复安装成功：不残留目录备份", (t) => {
+  const { root, resources } = makeFakeInstall(t);
+  const appDir = join(resources, "app");
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  assert.equal(existsSync(join(appDir, "lib", "dsh-tray-bridge" + BACKUP_SUFFIX)), false);
+  assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
+});
+
+test("重复安装失败回滚：保留启用前已有的桥目录与 main.js 标记", (t) => {
+  const { root, resources } = makeFakeInstall(t);
+  const appDir = join(resources, "app");
+  const libDir = join(appDir, "lib");
+  const bridgeDir = join(libDir, "dsh-tray-bridge");
+  const mainPath = join(libDir, "main.js");
+  const hostCliPath = join(appDir, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
+
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  assert.equal(count(readFileSync(mainPath, "utf8"), "dsh-tray-bridge: shell-tray bridge"), 1);
+  const beforeModules = new Map(BRIDGE_MODULE_FILES.map((name) => [name, readFileSync(join(bridgeDir, name))]));
+  const beforeManifest = readFileSync(join(bridgeDir, BRIDGE_MANIFEST_FILE));
+
+  // 破坏 host cli 锚点 → patchHostCli 返回 unexpected，安装中途失败。
+  writeFileSync(hostCliPath, "// unrecognized host cli shape\n");
+  assert.throws(() => installBridge(root, { sourceDir: SOURCE_DIR }), /unexpected file shape/);
+
+  assert.equal(count(readFileSync(mainPath, "utf8"), "dsh-tray-bridge: shell-tray bridge"), 1);
+  assert.equal(existsSync(bridgeDir), true);
+  for (const name of BRIDGE_MODULE_FILES) {
+    assert.deepEqual(readFileSync(join(bridgeDir, name)), beforeModules.get(name), name + " restored");
+  }
+  assert.deepEqual(readFileSync(join(bridgeDir, BRIDGE_MANIFEST_FILE)), beforeManifest);
+  assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
 });
 
 test("安装中途失败：main.js 形状不认识 → 回滚，app.asar 仍在原位、内容逐字节不变", (t) => {
