@@ -1,0 +1,70 @@
+{
+  "name": "dsh-tray-bridge",
+  "version": "0.3.3",
+  "private": true,
+  "description": "给 DeepSeek Harness 官方系统托盘右键菜单增加「新建会话 / 在浏览器打开 GUI / 重启 DeepSeek Harness」三项（不新增托盘图标）。在「插件 → 托盘桥」详情页一键启用/重新启用壳内桥（DSH 更新后需点一次；插件开关保持开启即可）。含按需网页版服务与更新握手停服。",
+  "author": "axuan-1314",
+  "license": "MIT",
+  "homepage": "https://github.com/axuan-1314/dsh-tray-bridge#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/axuan-1314/dsh-tray-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/axuan-1314/dsh-tray-bridge/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "system-tray",
+    "windows",
+    "desktop"
+  ],
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "bridge",
+    "service",
+    "scripts",
+    "client.js",
+    "cordis.patch.yml",
+    "locale",
+    "docs/DESIGN.md",
+    "docs/DETAIL.md",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "icon.svg"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "check": "node scripts/check.mjs"
+  },
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.3.0-0 <0.4.0"
+  },
+  "dependencies": {},
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
+    }
+  }
+}

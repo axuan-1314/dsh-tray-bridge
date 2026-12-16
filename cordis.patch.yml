@@ -1,0 +1,7 @@
+# dsh-tray-bridge —— 独立托盘桥插件的 loader 配置。
+# 一条顶层条目：host 半边（lib/index.js）负责状态/启用/指令路由，
+# 同一包的 client.js 负责设置页「托盘桥」卡片与新建会话指令的浏览器半边。
+- insert:
+    - id: dsh-tray-bridge
+      name: dsh-tray-bridge
+      config: {}
