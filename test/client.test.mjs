@@ -208,6 +208,57 @@ test("createBridgeStore：非停服态加载失败会记录 loadError，恢复�
   unsubscribe();
 });
 
+test("createBridgeStore：在途 /state 不会覆盖本地 pending", async () => {
+  let releaseFirst;
+  let calls = 0;
+  const store = mod.__pure.createBridgeStore({
+    fetch: async () => {
+      calls += 1;
+      if (calls === 1) return await new Promise((resolve) => { releaseFirst = resolve; });
+      return { ok: true, status: 200, body: { ok: true, status: "outdated" } };
+    },
+    setInterval: () => 1,
+    clearInterval: () => {},
+  });
+  const unsub = store.subscribe(() => {});
+  assert.equal(calls, 1);
+  store.setSnap((prev) => mod.__pure.markEnablePending({ ok: true, status: "outdated", activeWork: 0 }, "restarting"));
+  assert.equal(store.view().snap.status, "pending");
+  releaseFirst({ ok: true, status: 200, body: { ok: true, status: "outdated" } });
+  await flush();
+  assert.equal(store.view().snap.status, "pending");
+  unsub();
+});
+
+test("statusBody：web 模式 autoExitWhenPageClosed=true 时说明会自动退出", () => {
+  assert.equal(typeof mod.__pure.webServiceStatusText, "function");
+  assert.equal(typeof mod.__pure.webServiceSubtitle, "function");
+  const enabled = mod.__pure.statusBody({ mode: "web", status: "web", autoExitWhenPageClosed: true, idleGraceMs: 60000 });
+  assert.match(enabled, /自动退出/);
+  assert.match(enabled, /60 秒/);
+  assert.doesNotMatch(enabled, /不会自动停止/);
+  const disabled = mod.__pure.statusBody({ mode: "web", status: "web", autoExitWhenPageClosed: false });
+  assert.match(disabled, /关闭浏览器标签不会自动停止服务/);
+
+  assert.match(mod.__pure.webServiceSubtitle({ autoExitWhenPageClosed: true, idleGraceMs: 60000 }), /自动退出/);
+  assert.match(mod.__pure.webServiceSubtitle({ autoExitWhenPageClosed: false }), /不会自动停止/);
+  assert.equal(mod.__pure.webServiceSubtitle({ autoExitWhenPageClosed: true }), mod.__pure.webServiceSubtitle({ autoExitWhenPageClosed: true, idleGraceMs: 60000 }));
+});
+
+test("web 模式隔离：shouldHideDesktopSlots 对 web 快照返回 true、桌面 false", () => {
+  assert.equal(typeof mod.__pure.shouldHideDesktopSlots, "function");
+  assert.equal(mod.__pure.shouldHideDesktopSlots({ mode: "web", status: "web" }), true);
+  assert.equal(mod.__pure.shouldHideDesktopSlots({ status: "active" }), false);
+  assert.equal(mod.__pure.shouldHideDesktopSlots(null), false);
+});
+
+test("primaryActionVisible：确认区存在时主操作按钮不可见", () => {
+  assert.equal(typeof mod.__pure.primaryActionVisible, "function");
+  assert.equal(mod.__pure.primaryActionVisible({ confirm: null }, true), true);
+  assert.equal(mod.__pure.primaryActionVisible({ confirm: { action: "enable", message: "x" } }, true), false);
+  assert.equal(mod.__pure.primaryActionVisible({ confirm: null }, false), false);
+});
+
 test("createActionPoller：首次 bootstrap 对齐游标不补发；之后执行 new-session 并推进游标；reset 重对齐", async () => {
   const bodies = [
     { actionLastSeq: 3, actions: [{ seq: 1, action: "new-session" }], actionReset: false },
@@ -239,7 +290,10 @@ test("createActionPoller：首次 bootstrap 对齐游标不补发；之后执行
 
   await poller._tick();
   assert.equal(actions.length, 2);
+  assert.match(urls[0], /afterAction=0/);
+  assert.match(urls[0], /[?&]bootstrap=1/);
   assert.match(urls[1], /afterAction=3/);
+  assert.doesNotMatch(urls[1], /bootstrap=1/);
   poller.stop();
   assert.equal(poller.snapshot().stopped, true);
 });
@@ -335,6 +389,48 @@ test("apply（web profile）：/state 返回 mode=web 时追加注册「托盘�
     cleanups[0]();
   } finally {
     globalThis.fetch = originalFetch;
+  }
+});
+
+test("apply（web profile）：检测到 mode=web 后停止 /poll 定时器", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalSetInterval = globalThis.setInterval;
+  const originalClearInterval = globalThis.clearInterval;
+  const urls = [];
+  const intervalCallbacks = [];
+  const cleared = [];
+  const fakeHandle = { fakeHandle: true };
+  globalThis.fetch = async (url) => {
+    urls.push(String(url));
+    const body = String(url).includes("/state")
+      ? { ok: true, mode: "web", status: "web", activeWork: 0, autoExitWhenPageClosed: true, idleGraceMs: 60000 }
+      : { actions: [], actionLastSeq: 0, actionReset: false };
+    return { ok: true, json: async () => body };
+  };
+  globalThis.setInterval = (fn) => {
+    intervalCallbacks.push(fn);
+    return fakeHandle;
+  };
+  globalThis.clearInterval = (handle) => {
+    cleared.push(handle);
+  };
+  const { ctx, cleanups } = makeApplyContext();
+  try {
+    mod.apply(ctx);
+    await flush();
+    assert.ok(intervalCallbacks.length >= 1, "启动了 /poll 定时器");
+    assert.ok(cleared.includes(fakeHandle), "检测到 web mode 后清掉了 /poll 定时器");
+    const pollCount = () => urls.filter((url) => url.includes("/poll")).length;
+    const before = pollCount();
+    for (const fn of intervalCallbacks) fn();
+    await flush();
+    assert.equal(pollCount(), before, "手动触发已捕获的 interval 回调不会再发 /poll");
+    assert.equal(cleanups.length, 1);
+    cleanups[0]();
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.setInterval = originalSetInterval;
+    globalThis.clearInterval = originalClearInterval;
   }
 });
 

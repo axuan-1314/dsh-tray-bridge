@@ -116,9 +116,11 @@ window.__ModuleLoader__.load({
         if (state.inFlight || state.stopped) return;
         state.inFlight = true;
         try {
-          const res = await doFetch(API_BASE + "/poll?afterAction=" + encodeURIComponent(String(state.cursor)), {
-            cache: "no-store",
-          });
+          const bootstrapQuery = state.bootstrapped ? "" : "&bootstrap=1";
+          const res = await doFetch(
+            API_BASE + "/poll?afterAction=" + encodeURIComponent(String(state.cursor)) + bootstrapQuery,
+            { cache: "no-store" },
+          );
           if (state.stopped) return;
           if (res === null || typeof res !== "object") return;
           if (res.ok !== true) return;
@@ -222,7 +224,7 @@ window.__ModuleLoader__.load({
         return "正在退出网页版服务，本页面连接将断开。";
       }
       if (snap.mode === "web") {
-        return "网页版服务正在运行（按需启动，独立于桌面版）。关闭浏览器标签不会自动停止服务；不再需要时请点击下方按钮退出。";
+        return webServiceStatusText(snap);
       }
       if (snap.status === "active") {
         return "已启用。官方托盘现在多了三项：新建会话、在浏览器打开 GUI、重启 DeepSeek Harness。";
@@ -264,6 +266,30 @@ window.__ModuleLoader__.load({
     /** 仅 web profile 宿主返回 mode === "web"（桌面端 /state 没有 mode 字段）。 */
     function isWebModeState(snap) {
       return isRecord(snap) && snap.mode === "web";
+    }
+
+    /** 桌面端插槽（引导弹窗 / 详情徽章 / 详情区块）在 web profile 下不渲染。 */
+    function shouldHideDesktopSlots(snap) {
+      return isWebModeState(snap);
+    }
+
+    function webIdleSeconds(snap) {
+      const ms = Number(snap?.idleGraceMs);
+      return Math.max(1, Math.round((Number.isFinite(ms) && ms > 0 ? ms : 60_000) / 1000));
+    }
+
+    function webServiceStatusText(snap) {
+      if (snap?.autoExitWhenPageClosed === true) {
+        return "网页版服务正在运行（按需启动，独立于桌面版）。所有页面关闭且无活跃任务约 " + String(webIdleSeconds(snap)) + " 秒后会自动退出；不再需要时请点击下方按钮退出。";
+      }
+      return "网页版服务正在运行（按需启动，独立于桌面版）。关闭浏览器标签不会自动停止服务；不再需要时请点击下方按钮退出。";
+    }
+
+    function webServiceSubtitle(snap) {
+      if (snap?.autoExitWhenPageClosed === true) {
+        return "网页版 DSH 按需运行：从桌面托盘「在浏览器打开 GUI」启动；已开启页面关闭后自动退出（所有页面关闭且无活跃任务约 " + String(webIdleSeconds(snap)) + " 秒后退出）。桌面版退出后网页版仍可用。";
+      }
+      return "网页版 DSH 按需运行：从桌面托盘「在浏览器打开 GUI」启动；关闭页面不会自动停止（DSH 宿主可能仍在执行任务）。桌面版退出后网页版仍可用。";
     }
 
     function detailBadgeFor(snap) {
@@ -346,6 +372,11 @@ window.__ModuleLoader__.load({
       return snap === null ? snap : { ...snap, status: "stopping" };
     }
 
+    /** 二次确认区显示时隐藏主操作按钮，避免两个主按钮并排造成误点。 */
+    function primaryActionVisible(control, canEnable) {
+      return control?.confirm === null && canEnable === true;
+    }
+
     // ── 共享状态 store：插件页徽章与区块共用同一次 /state 轮询与同一份快照 ─────────
     function createBridgeStore(options = {}) {
       const pollMs = Number(options.pollMs) > 0 ? Number(options.pollMs) : STATE_REFRESH_MS;
@@ -355,6 +386,7 @@ window.__ModuleLoader__.load({
 
       const listeners = new Set();
       let snap = null;
+      let epoch = 0;
       let loadError = "";
       let viewSnapshot = { snap: null, loadError: "" };
       let timer = null;
@@ -375,6 +407,7 @@ window.__ModuleLoader__.load({
         const resolved = typeof next === "function" ? next(snap) : next;
         if (resolved === snap) return;
         snap = resolved;
+        epoch += 1;
         if (snap !== null && snap.status === "stopping") loadError = "";
         publish();
       }
@@ -382,12 +415,16 @@ window.__ModuleLoader__.load({
       async function refresh() {
         if (inFlight) return;
         inFlight = true;
+        const startedEpoch = epoch;
         try {
           const res = await doFetch(API_BASE + "/state", { cache: "no-store" });
           // 已确认停服：宿主退出过程中的旧状态或连接失败都不应把界面打回“运行中”/报红。
           if (snap !== null && snap.status === "stopping") return;
+          // 在途请求发出后本地状态已变化（如启用/退出确认）：丢弃旧快照，避免覆盖本地 pending。
+          if (epoch !== startedEpoch) return;
           if (res.ok && isRecord(res.body)) {
             snap = res.body;
+            epoch += 1;
             loadError = "";
             publish();
             return;
@@ -399,6 +436,7 @@ window.__ModuleLoader__.load({
           }
         } catch (error) {
           if (snap !== null && snap.status === "stopping") return;
+          if (epoch !== startedEpoch) return;
           const message = "读取托盘桥状态失败：" + describeError(error);
           if (loadError !== message) {
             loadError = message;
@@ -571,22 +609,24 @@ window.__ModuleLoader__.load({
             h("h2", { className: "dtb-title" }, "网页版服务"),
             h("span", { className: badge.cls, "data-dtb-status": snap.status ?? "web" }, badge.text),
           ),
-          h("p", { className: "dtb-sub" }, "网页版 DSH 按需运行：从桌面托盘「在浏览器打开 GUI」启动；关闭页面不会自动停止（DSH 宿主可能仍在执行任务）。桌面版退出后网页版仍可用。"),
+          h("p", { className: "dtb-sub" }, webServiceSubtitle(snap)),
         ),
         h("div", { className: "dtb-card" },
           h("p", { className: "dtb-state", "aria-live": "polite" }, statusBody(snap)),
           snap.activeWork > 0
             ? h("p", { className: "dtb-note" }, "当前有 " + String(snap.activeWork) + " 个活跃任务；退出会中断它们，届时需要确认。")
             : null,
-          h("div", { className: "dtb-actions" },
-            h("button", {
-              type: "button",
-              className: "dtb-btn",
-              "data-dtb-web-shutdown": "1",
-              disabled: busy,
-              onClick: () => void control.shutdownWeb(false),
-            }, busy ? "正在退出…" : "退出网页版服务"),
-          ),
+          primaryActionVisible(control, true)
+            ? h("div", { className: "dtb-actions" },
+                h("button", {
+                  type: "button",
+                  className: "dtb-btn",
+                  "data-dtb-web-shutdown": "1",
+                  disabled: busy,
+                  onClick: () => void control.shutdownWeb(false),
+                }, busy ? "正在退出…" : "退出网页版服务"),
+              )
+            : null,
           control.confirm !== null
             ? h(ConfirmPrompt, {
                 message: control.confirm.message,
@@ -621,6 +661,7 @@ window.__ModuleLoader__.load({
       }, [target, status, dismiss]);
 
       if (!target || control.snap === null || status === "active") return null;
+      if (shouldHideDesktopSlots(control.snap)) return null;
       const snap = control.snap;
       const copy = activationCopyFor(snap);
       const canEnable = snap.canEnable !== false && (status === "inactive" || status === "outdated" || status === "failed");
@@ -668,6 +709,7 @@ window.__ModuleLoader__.load({
       const relevant = isTrayBridgeSubject(props?.subject);
       const control = useBridgeState({ enabled: relevant });
       if (!relevant || control.snap === null) return null;
+      if (shouldHideDesktopSlots(control.snap)) return null;
       const tag = detailBadgeFor(control.snap);
       return h(React.Fragment, null,
         h(StyleTag, null),
@@ -684,6 +726,7 @@ window.__ModuleLoader__.load({
       const relevant = isTrayBridgeSubject(props?.subject);
       const control = useBridgeState({ enabled: relevant });
       if (!relevant) return null;
+      if (shouldHideDesktopSlots(control.snap)) return null;
       const snap = control.snap;
       const status = snap?.status;
       const canEnable = snap !== null && (status === "inactive" || status === "outdated" || status === "failed");
@@ -709,7 +752,7 @@ window.__ModuleLoader__.load({
           snap !== null && status !== "active"
             ? h("p", { className: "dtb-note" }, "托盘桥插件开关保持开启即可；壳内桥被 DSH 更新覆盖后显示「未启用」是正常现象。")
             : null,
-          canEnable
+          primaryActionVisible(control, canEnable)
             ? h("div", { className: "dtb-actions" },
                 h("button", {
                   type: "button",
@@ -798,6 +841,8 @@ window.__ModuleLoader__.load({
           void fetchJson(API_BASE + "/state", { cache: "no-store" })
             .then((res) => {
               if (disposed || !res.ok || !isWebModeState(res.body)) return;
+              // web profile 不需要消费桌面托盘的 new-session 指令：停掉 /poll 定时器。
+              poller.stop();
               register("settings.section", { name: "settings.section", id: "dsh-tray-bridge", order: 16, label: () => "托盘桥" }, WebServiceSection);
             })
             .catch((error) => {
@@ -822,12 +867,17 @@ window.__ModuleLoader__.load({
         interpretActionResponse,
         markEnablePending,
         markWebStopping,
+        primaryActionVisible,
         createBridgeStore,
         detailBadgeFor,
         enableLabelFor,
         activationCopyFor,
         isTrayBridgeSubject,
         isWebModeState,
+        shouldHideDesktopSlots,
+        webIdleSeconds,
+        webServiceStatusText,
+        webServiceSubtitle,
         fetchJson,
         WebServiceSection,
         ActivationEntry,
