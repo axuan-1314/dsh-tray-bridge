@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { webServiceConfigPathFor, webServiceLauncherPathFor } from "../bridge/web-service-state.js";
-import { browserOpenSpec, cmdInstall, cmdOpen } from "../scripts/web-service.mjs";
+import { browserOpenSpec, cmdInstall, cmdOpen, encodeVbsLauncher } from "../scripts/web-service.mjs";
 
 function tmpDir(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -157,4 +157,34 @@ test("⑤ cmdInstall：旧实例停掉后端口仍未释放 → 抛错且不写�
   assert.equal(calls.includes("port"), false, "旧端口未释放时不得继续检查端口");
   assert.equal(calls.includes("start"), false, "旧端口未释放时不得启动新实例");
   assert.equal(existsSync(webServiceConfigPathFor(dshHome)), false, "失败时不应留下新配置");
+});
+
+test("⑥ encodeVbsLauncher：UTF-16 LE + BOM，中文文本可原样解码", () => {
+  const text = "' 启动器\r\nSet sh = CreateObject(\"WScript.Shell\")\r\n' 中文路径 C:\\用户\\托盘桥\r\n";
+  const buf = encodeVbsLauncher(text);
+  assert.ok(Buffer.isBuffer(buf), "应返回 Buffer");
+  assert.equal(buf[0], 0xff, "首字节应为 UTF-16 LE BOM 0xFF");
+  assert.equal(buf[1], 0xfe, "次字节应为 UTF-16 LE BOM 0xFE");
+  assert.equal(buf.length, 2 + text.length * 2);
+  assert.equal(buf.subarray(2).toString("utf16le"), text);
+});
+
+test("⑦ cmdInstall：生成 VBS 启动器为 UTF-16 LE + BOM，含非 ASCII 配置路径", async (t) => {
+  const dshHome = tmpDir(t, "dsh-托盘桥-cli-home-");
+  withDshHome(t, dshHome);
+  const cwd = tmpDir(t, "dsh-tray-bridge-cli-cwd-");
+  const calls = [];
+
+  await cmdInstall({ cwd, port: "4000" }, makeDeps(cwd, calls));
+
+  const raw = readFileSync(webServiceLauncherPathFor(dshHome));
+  assert.ok(Buffer.isBuffer(raw));
+  assert.equal(raw[0], 0xff, "VBS 首字节应为 BOM 0xFF");
+  assert.equal(raw[1], 0xfe, "VBS 次字节应为 BOM 0xFE");
+  const decoded = raw.subarray(2).toString("utf16le");
+  assert.ok(decoded.includes('CreateObject("WScript.Shell")'), "VBS 应包含 WScript.Shell 创建逻辑");
+  assert.ok(decoded.includes("sh.Run"), "VBS 应保留 sh.Run 启动逻辑");
+  assert.ok(decoded.includes(webServiceConfigPathFor(dshHome)), "VBS 应包含配置文件完整路径");
+  assert.ok(decoded.includes("dsh-tray-bridge"), "VBS 应包含 dsh-tray-bridge 路径片段");
+  assert.ok(decoded.includes("托盘桥"), "VBS 应按 UTF-16 正确解码出中文路径片段");
 });

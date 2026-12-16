@@ -181,6 +181,14 @@ function vbsString(text) {
   return '"' + String(text).replaceAll('"', '""') + '"';
 }
 
+/**
+ * 生成 VBS 启动器文件内容：UTF-16 LE + BOM（FF FE）。
+ * Windows Script Host 不识别无 BOM 的 UTF-8，非 ASCII 路径（中文用户名/目录）会乱码静默失败。
+ */
+export function encodeVbsLauncher(text) {
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(String(text), "utf16le")]);
+}
+
 function launchCommandLine(configPathValue) {
   const parts = [process.execPath, SUPERVISOR_SCRIPT, "--config", configPathValue].map(
     (part) => '"' + part.replaceAll('"', '""') + '"',
@@ -287,7 +295,7 @@ export async function cmdInstall(options, deps = {}) {
     `sh.Run ${vbsString(commandLine)}, 0, False`,
     "",
   ].join("\r\n");
-  d.writeFileSync(d.launcherPath(), vbs, "utf8");
+  d.writeFileSync(d.launcherPath(), encodeVbsLauncher(vbs));
 
   // 按需服务：不再写登录自启；清掉旧版遗留的 Startup 项。
   if (d.existsSync(d.startupEntryPath())) {
