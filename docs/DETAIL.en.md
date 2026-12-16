@@ -32,7 +32,7 @@ Disabling the plugin in plugin management immediately restores the two official 
 
 A DSH update replaces the tray bridge with a fresh `app.asar`. The badge then shows "not enabled" and the bridge is not repaired automatically; open the detail page and click **Re-enable tray bridge and restart DSH** once.
 
-If the badge shows "needs re-enable", common causes are: the plugin was upgraded, the `main.js` bridge snippet has an unrecognized shape, bridge modules are missing or changed, or the two CLI patches were reverted or removed. Clicking re-enable once restores everything.
+If the badge shows "needs re-enable", common causes are: the plugin was upgraded, the `main.js` bridge snippet has an unrecognized shape, bridge modules are missing or changed, or the two CLI patches were reverted or removed. A plugin upgrade, missing or changed bridge modules, or reverted/missing CLI patches can be fixed by clicking re-enable once; if the `main.js` bridge snippet has an unrecognized shape (for example DSH changed the `main.js` structure), re-enabling is refused and you need to restore the official `main.js` manually or update the plugin.
 
 ## Boundaries
 
