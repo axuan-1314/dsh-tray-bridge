@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   BRIDGE_MANIFEST_FILE,
+  BRIDGE_MARKER,
   BRIDGE_MODULE_FILES,
 } from "../lib/install-lib.js";
 import {
@@ -340,6 +341,46 @@ test("重复安装成功：不残留目录备份", (t) => {
   assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
 });
 
+test("重装顺序：先撤下 main.js import，再换模块/补 CLI，最后写回 main.js", (t) => {
+  const { root, resources } = makeFakeInstall(t);
+  const appDir = join(resources, "app");
+  const mainPath = join(appDir, "lib", "main.js");
+  const targetDir = join(appDir, "lib", "dsh-tray-bridge");
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  // 把旧模块副本写成过期内容，用于证明「写回 main.js」时模块已刷新。
+  writeFileSync(join(targetDir, "menu.js"), "// stale module copy before reinstall\n");
+
+  const messages = [];
+  let stagedNoMarker = false;
+  let stagedOldModulesPresent = false;
+  let patchedHasMarker = false;
+  let patchedNewModules = false;
+  const log = (message) => {
+    messages.push(message);
+    if (message.includes("staged without bridge import")) {
+      stagedNoMarker = !readFileSync(mainPath, "utf8").includes(BRIDGE_MARKER);
+      stagedOldModulesPresent = BRIDGE_MODULE_FILES.every((name) => existsSync(join(targetDir, name)));
+    }
+    if (message.includes("main.js patched")) {
+      patchedHasMarker = count(readFileSync(mainPath, "utf8"), BRIDGE_MARKER) === 1;
+      patchedNewModules = BRIDGE_MODULE_FILES.every((name) =>
+        readFileSync(join(targetDir, name)).equals(readFileSync(join(SOURCE_DIR, name))),
+      );
+    }
+  };
+
+  installBridge(root, { sourceDir: SOURCE_DIR, log });
+
+  assert.ok(messages.some((message) => message.includes("staged without bridge import")));
+  assert.ok(messages.some((message) => message.includes("main.js patched")));
+  assert.equal(stagedNoMarker, true, "撤下 import 时 main.js 不含 marker");
+  assert.equal(stagedOldModulesPresent, true, "撤下 import 时旧模块目录仍在");
+  assert.equal(patchedHasMarker, true, "写回 main.js 时 marker 已恢复");
+  assert.equal(patchedNewModules, true, "写回 main.js 时模块副本已刷新");
+  assert.equal(count(readFileSync(mainPath, "utf8"), BRIDGE_MARKER), 1);
+  assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
+});
+
 test("重复安装失败回滚：保留启用前已有的桥目录与 main.js 标记", (t) => {
   const { root, resources } = makeFakeInstall(t);
   const appDir = join(resources, "app");
@@ -363,6 +404,43 @@ test("重复安装失败回滚：保留启用前已有的桥目录与 main.js �
     assert.deepEqual(readFileSync(join(bridgeDir, name)), beforeModules.get(name), name + " restored");
   }
   assert.deepEqual(readFileSync(join(bridgeDir, BRIDGE_MANIFEST_FILE)), beforeManifest);
+
+  // 失败时 hostCli 仍是坏内容：新 CLI 校验下不得判 installed，而是 outdated + driftedCli。
+  const broken = inspectBridge(root, SOURCE_DIR);
+  assert.equal(broken.state, "outdated");
+  assert.equal(broken.installed, false);
+  assert.ok(broken.driftedCli.includes("dsh runtime resolution"));
+
+  // 把 hostCli 写回官方原样后再重装，补丁重新打上 → 恢复 installed。
+  writeFileSync(hostCliPath, HOST_CLI_SOURCE);
+  assert.equal(inspectBridge(root, SOURCE_DIR).state, "outdated", "官方未补丁 CLI 仍判 outdated");
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
+});
+
+test("inspectBridge：CLI 补丁被还原 → outdated 且重装后恢复 installed", (t) => {
+  const { root, resources } = makeFakeInstall(t);
+  const appDir = join(resources, "app");
+  const cliPath = join(resources, "runtime", "cli", "bin", "dsh.cmd");
+  const hostCliPath = join(appDir, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
+
+  writeFileSync(cliPath, DSH_CMD_SOURCE);
+  const cliDrifted = inspectBridge(root, SOURCE_DIR);
+  assert.equal(cliDrifted.state, "outdated");
+  assert.equal(cliDrifted.installed, false);
+  assert.equal(cliDrifted.layout, "unpacked");
+  assert.ok(cliDrifted.driftedCli.includes("dsh launcher"));
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
+
+  writeFileSync(hostCliPath, HOST_CLI_SOURCE);
+  const hostDrifted = inspectBridge(root, SOURCE_DIR);
+  assert.equal(hostDrifted.state, "outdated");
+  assert.equal(hostDrifted.installed, false);
+  assert.ok(hostDrifted.driftedCli.includes("dsh runtime resolution"));
+  installBridge(root, { sourceDir: SOURCE_DIR });
   assert.equal(inspectBridge(root, SOURCE_DIR).state, "installed");
 });
 
@@ -377,6 +455,26 @@ test("安装中途失败：main.js 形状不认识 → 回滚，app.asar 仍在�
   assert.equal(inspectBridge(root, SOURCE_DIR).state, "absent");
 });
 
+test("installBridge：marker 存在但 snippet 非逐字匹配 → 抛错且不改 main/不写污染备份", (t) => {
+  const BAD_MAIN = MAIN_SOURCE.replace(
+    "export {};",
+    `${BRIDGE_MARKER}\nimport "./dsh-tray-bridge/plugin.js";\nexport {};`,
+  );
+  const { root, resources } = makeFakeInstall(t, { main: BAD_MAIN });
+  const asarPath = join(resources, "app.asar");
+  const rawAsar = readFileSync(asarPath);
+  const mainPath = join(resources, "app", "lib", "main.js");
+
+  assert.throws(() => installBridge(root, { sourceDir: SOURCE_DIR }), /snippet shape is unrecognized/i);
+
+  assert.equal(readFileSync(mainPath, "utf8"), BAD_MAIN);
+  const mainBackup = `${mainPath}${BACKUP_SUFFIX}`;
+  assert.ok(!existsSync(mainBackup) || !readFileSync(mainBackup, "utf8").includes(BRIDGE_MARKER));
+  assert.equal(existsSync(asarPath), true);
+  assert.deepEqual(readFileSync(asarPath), rawAsar);
+  assert.equal(inspectBridge(root, SOURCE_DIR).state, "absent");
+});
+
 test("removeBridge：恢复 main.js/CLI 备份、删模块目录 → 官方 unpacked 无桥", (t) => {
   const { root, resources } = makeFakeInstall(t);
   installBridge(root, { sourceDir: SOURCE_DIR });
@@ -387,6 +485,21 @@ test("removeBridge：恢复 main.js/CLI 备份、删模块目录 → 官方 unpa
   assert.equal(existsSync(join(appDir, "lib", "dsh-tray-bridge")), false);
   assert.equal(readFileSync(join(resources, "runtime", "cli", "bin", "dsh.cmd"), "utf8"), DSH_CMD_SOURCE);
   assert.equal(inspectBridge(root, SOURCE_DIR).state, "absent");
+});
+
+test("removeBridge：备份被污染含 marker 时不恢复坏 main.js", (t) => {
+  const { root, resources } = makeFakeInstall(t);
+  const mainPath = join(resources, "app", "lib", "main.js");
+  installBridge(root, { sourceDir: SOURCE_DIR });
+  writeFileSync(
+    `${mainPath}${BACKUP_SUFFIX}`,
+    `// dsh-tray-bridge: shell-tray bridge\n// polluted backup\n${MAIN_SOURCE}`,
+  );
+  removeBridge(root, { sourceDir: SOURCE_DIR });
+  const text = readFileSync(mainPath, "utf8");
+  assert.ok(!text.includes(BRIDGE_MARKER));
+  const info = inspectBridge(root, SOURCE_DIR);
+  assert.equal(info.state, "absent");
 });
 
 test("resolveInstallRoot：从 exe 路径或 DSH_INSTALL_DIR 都能定位，且只认有 exe 的目录", (t) => {

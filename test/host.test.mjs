@@ -21,7 +21,13 @@ import {
   writeJsonAtomic,
 } from "../lib/journal.js";
 import { defaultBridgeSourceDir } from "../lib/installer.js";
-import { BRIDGE_MANIFEST_FILE, BRIDGE_MODULE_FILES, insertBridgeSnippet } from "../lib/install-lib.js";
+import {
+  BRIDGE_MANIFEST_FILE,
+  BRIDGE_MODULE_FILES,
+  insertBridgeSnippet,
+  patchCliShim,
+  patchHostCli,
+} from "../lib/install-lib.js";
 
 const PLUGIN_VERSION = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
@@ -741,6 +747,29 @@ test("buildStatus：装好的桥 → active/enabled；新官方 app.asar 放回 
     join(installedModules, BRIDGE_MANIFEST_FILE),
     JSON.stringify({ version: 1, pluginVersion: PLUGIN_VERSION, installedAt: "2026-12-17T00:00:00.000Z" }),
   );
+
+  // 完整 installed fixture 也包含两处已打补丁的 CLI（inspectBridge 校验 CLI 补丁完好）。
+  const cliShimSource = [
+    "@echo off",
+    "setlocal DisableDelayedExpansion",
+    'set "ELECTRON_RUN_AS_NODE=1"',
+    '"%~dp0..\\..\\..\\..\\DeepSeek Harness.exe" --expose-internals "%~dp0..\\..\\..\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js" %*',
+    "exit /b %errorlevel%",
+    "",
+  ].join("\r\n");
+  const hostCliSource = [
+    "async function main() {",
+    '\tconst runtimeDir = resolve(import.meta.dirname, "../../../..");',
+    '\tawait runDesktopCli(runtimeDir, join(dirname(runtimeArchivePath(runtimeDir) ?? runtimeDir), "runtime"));',
+    "}",
+    "",
+  ].join("\n");
+  const cliShimPath = join(root, "resources", "runtime", "cli", "bin", "dsh.cmd");
+  const hostCliPath = join(app, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
+  mkdirSync(join(root, "resources", "runtime", "cli", "bin"), { recursive: true });
+  mkdirSync(join(app, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib"), { recursive: true });
+  writeFileSync(cliShimPath, patchCliShim(cliShimSource).text);
+  writeFileSync(hostCliPath, patchHostCli(hostCliSource).text);
   writeJournal(dshHome, { phase: "verified", message: null, helperPid: null });
 
   const active = buildStatus({ installRoot: root, dshHome });

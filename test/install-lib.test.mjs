@@ -60,6 +60,21 @@ test("插入 main.js 片段：幂等、保留 export 尾标、可逐字回滚", 
   assert.equal(removeBridgeSnippet(first.text), MAIN);
 });
 
+test("marker 存在但 snippet 非逐字匹配 → insertBridgeSnippet 返回 error，文本不变", () => {
+  const bad = MAIN.replace(
+    "export {};",
+    `${BRIDGE_MARKER}\nimport "./dsh-tray-bridge/plugin.js";\nexport {};`,
+  );
+  assert.ok(hasBridgeSnippet(bad));
+  assert.ok(!bad.includes(BRIDGE_SNIPPET));
+  assert.equal(removeBridgeSnippet(bad), undefined);
+
+  const result = insertBridgeSnippet(bad);
+  assert.equal(result.changed, false);
+  assert.equal(result.error, "bridge marker present but snippet shape unrecognized");
+  assert.equal(result.text, bad);
+});
+
 test("没有 export {}; 尾标 → 拒绝动手（error），不改文本", () => {
   const bad = 'console.log("no export tail");\n';
   const result = insertBridgeSnippet(bad);
