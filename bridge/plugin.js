@@ -39,7 +39,16 @@ import { APP_USER_MODEL_ID, installRuntimeHooks } from "./runtime.js";
 import { createRestartIntent } from "./restart-intent.js";
 import { parseShellState, shellStatePath } from "./state.js";
 import { createTrayGate, TRAY_GATE_POLL_MS } from "./tray-gate.js";
-import { chooseWebEntry, isPidAlive, parseWebServiceState, probeHttpUrl, webServiceStatePath } from "./web-service-state.js";
+import {
+  chooseWebEntry,
+  inspectWebServiceState,
+  isPidAlive,
+  probeHttpUrl,
+  waitForExistingWebServiceEntry,
+  waitForWebServiceReady,
+  webServiceStatePath,
+  webServiceSupervisorPath,
+} from "./web-service-state.js";
 import { launchWebService, requestGracefulStopSync } from "./web-service-control.js";
 
 const require = createRequire(import.meta.url);
@@ -48,6 +57,7 @@ const ACTION_TIMEOUT_MS = 5000;
 const WINDOW_URL_PREFIX = "dsh-app://";
 const WEB_SERVICE_PROBE_TIMEOUT_MS = 1500;
 const WEB_START_TIMEOUT_MS = 70_000;
+const WEB_LAUNCHER_TIMEOUT_MS = 15_000;
 const WEB_START_POLL_MS = 500;
 
 const bridgeLog = createBridgeLog();
@@ -140,21 +150,52 @@ async function readShellState() {
 }
 
 /**
- * 按需网页版服务（独立 `dsh --profile web`，见 bridge/web-service-control.js）的入口。
- * 只有 pid 活着且 HTTP 能应答才算可用；任何一步失败都返回 null，由调用方按需拉起
- * 或回退到桌面宿主的 guiUrl。它不检查/不依赖桌面宿主是否在运行（不互斥）。
+ * 按需网页版服务（独立 `dsh --profile web`，见 bridge/web-service-control.js）的入口状态：
+ *   absent/dead       → 读不到有效入口或 pid 已死，调用方按需拉起；
+ *   live              → pid 活且 HTTP 有应答，直接打开；
+ *   unreachable       → pid 活但探活失败/超时，给宽限期重试，不直接重复拉起。
+ * 读状态文件失败按 absent 处理；不抛异常。
  */
-async function readLiveWebServiceState() {
+async function readWebServiceEntry() {
   let raw;
   try {
     raw = await readFile(webServiceStatePath(), "utf8");
   } catch {
+    return { status: "absent", state: null };
+  }
+  try {
+    return await inspectWebServiceState(raw, {
+      isAlive: isPidAlive,
+      probe: probeHttpUrl,
+      timeoutMs: WEB_SERVICE_PROBE_TIMEOUT_MS,
+    });
+  } catch (error) {
+    bridgeLog.error(LOG_PREFIX + " web service inspect failed", error);
+    return { status: "absent", state: null };
+  }
+}
+
+/** 兼容旧调用：仅在入口 live 时返回 state，其余 null。 */
+async function readLiveWebServiceState() {
+  const entry = await readWebServiceEntry();
+  return entry.status === "live" ? entry.state : null;
+}
+
+/** 读一次性 launcher 的 supervisor pid 文件：仅接受正整数 pid，失败返回 null。 */
+async function readSupervisorPid() {
+  let raw;
+  try {
+    raw = await readFile(webServiceSupervisorPath(), "utf8");
+  } catch {
     return null;
   }
-  const state = parseWebServiceState(raw);
-  if (state === null || !isPidAlive(state.pid)) return null;
-  const ok = await probeHttpUrl(state.origin, WEB_SERVICE_PROBE_TIMEOUT_MS);
-  return ok ? state : null;
+  try {
+    const value = JSON.parse(raw);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+    return Number.isInteger(value.pid) && value.pid > 0 ? value.pid : null;
+  } catch {
+    return null;
+  }
 }
 
 async function postAction(state, action) {
@@ -199,26 +240,24 @@ async function handleNewSession() {
   }
 }
 
-async function waitForLiveWebServiceState(timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const state = await readLiveWebServiceState();
-    if (state !== null) return state;
-    await new Promise((resolve) => setTimeout(resolve, WEB_START_POLL_MS));
-  }
-  return null;
-}
-
 let webStartInFlight = null;
 
 /**
  * 按需拉起网页版服务（0.3.0 起不常驻）：只由托盘的「在浏览器打开 GUI」触发，
  * 经 WMI/wscript 启动一次性 launcher，等 web 宿主插件写出的入口状态就绪。
+ * 等就绪由 waitForWebServiceReady 负责：launcher 早退 / 15s 未见 supervisor 提前失败，
+ * 整体 70s 兜底。
  */
 function startWebServiceForOpen() {
   if (webStartInFlight !== null) return webStartInFlight;
   webStartInFlight = (async () => {
-    const launched = await launchWebService();
+    let launched;
+    try {
+      launched = await launchWebService();
+    } catch (error) {
+      bridgeLog.error(LOG_PREFIX + " web service launch failed", error);
+      return { state: null, error: describeError(error) };
+    }
     if (!launched.ok) {
       bridgeLog.error(LOG_PREFIX + " web service launch failed: " + launched.error);
       return { state: null, error: launched.error };
@@ -233,22 +272,66 @@ function startWebServiceForOpen() {
     } catch (error) {
       bridgeLog.warn(LOG_PREFIX + " web start notification failed", error);
     }
-    const state = await waitForLiveWebServiceState(WEB_START_TIMEOUT_MS);
-    if (state === null) {
-      bridgeLog.error(LOG_PREFIX + " web service start timed out");
-      return { state: null, error: text("等待网页版服务就绪超时", "timed out waiting for the web service") };
+    let ready;
+    try {
+      ready = await waitForWebServiceReady({
+        readLiveState: readLiveWebServiceState,
+        readSupervisorPid,
+        isAlive: isPidAlive,
+        timeoutMs: WEB_START_TIMEOUT_MS,
+        launcherTimeoutMs: WEB_LAUNCHER_TIMEOUT_MS,
+        pollMs: WEB_START_POLL_MS,
+      });
+    } catch (error) {
+      bridgeLog.error(LOG_PREFIX + " web service ready wait failed", error);
+      return { state: null, error: describeError(error) };
     }
-    return { state, error: null };
+    if (ready.state === null) {
+      bridgeLog.error(
+        LOG_PREFIX + " web service start failed: " + ready.error + (ready.timedOut === true ? " (timed out)" : ""),
+      );
+      return { state: null, error: ready.error };
+    }
+    return { state: ready.state, error: null };
   })().finally(() => {
     webStartInFlight = null;
   });
   return webStartInFlight;
 }
 
-async function handleOpenBrowser() {
-  let webService = await readLiveWebServiceState();
+let openBrowserInFlight = null;
+
+/**
+ * 托盘「在浏览器打开 GUI」：整个动作单飞（快速双击复用同一 Promise，只走一次流程、
+ * 只 shell.openExternal 一次）。
+ */
+function handleOpenBrowser() {
+  if (openBrowserInFlight !== null) return openBrowserInFlight;
+  openBrowserInFlight = openBrowserOnce().finally(() => {
+    openBrowserInFlight = null;
+  });
+  return openBrowserInFlight;
+}
+
+async function openBrowserOnce() {
+  let entry = await readWebServiceEntry();
+  if (entry.status === "unreachable") {
+    // pid 活但探活超时：先给 3s 宽限重试，避免把瞬时繁忙当无服务重复拉起。
+    entry = await waitForExistingWebServiceEntry({ readEntry: readWebServiceEntry });
+  }
+  let webService = null;
   let startError = null;
-  if (webService === null) {
+  if (entry.status === "live") {
+    webService = entry.state;
+  } else if (entry.status === "unreachable") {
+    // 宽限后仍无响应：不重复拉起，回退桌面入口；桌面也没有时把原因报给用户。
+    bridgeLog.log(LOG_PREFIX + " web service still unreachable after grace; not relaunching");
+    startError = text(
+      "网页版服务已运行但暂时无响应（未重复启动）",
+      "the web service is running but temporarily not responding (not restarted)",
+    );
+  } else {
+    // absent / dead：没有可复用入口，按需拉起一次。
     const started = await startWebServiceForOpen();
     webService = started.state;
     startError = started.error;
@@ -256,17 +339,28 @@ async function handleOpenBrowser() {
   const desktop = webService === null ? await readShellState() : null;
   const target = chooseWebEntry(webService, desktop);
   if (target === null) {
-    notifyUnavailable(
-      startError === null
-        ? text(
-            "找不到可用的网页版入口（网页版服务未运行，桌面宿主也未就绪）。",
-            "no web entry available (the web service is not running and the desktop host is not ready).",
-          )
-        : text(
-            "启动网页版服务失败（" + startError + "），桌面宿主也未就绪。",
-            "could not start the web service (" + startError + "), and the desktop host is not ready.",
-          ),
-    );
+    if (entry.status === "unreachable") {
+      notifyUnavailable(
+        text(
+          "网页版服务已运行但暂时无响应（未重复启动），桌面宿主也未就绪。",
+          "the web service is running but temporarily not responding (not restarted), and the desktop host is not ready.",
+        ),
+      );
+    } else if (startError !== null) {
+      notifyUnavailable(
+        text(
+          "启动网页版服务失败（" + startError + "），桌面宿主也未就绪。",
+          "could not start the web service (" + startError + "), and the desktop host is not ready.",
+        ),
+      );
+    } else {
+      notifyUnavailable(
+        text(
+          "找不到可用的网页版入口（网页版服务未运行，桌面宿主也未就绪）。",
+          "no web entry available (the web service is not running and the desktop host is not ready).",
+        ),
+      );
+    }
     return;
   }
   try {

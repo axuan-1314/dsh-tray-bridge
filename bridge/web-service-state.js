@@ -69,6 +69,11 @@ export function webServiceSupervisorPathFor(dshHome) {
   return join(trayBridgeDirFor(dshHome), WEB_SERVICE_SUPERVISOR_FILE);
 }
 
+/** 默认路径：<DSH_HOME>/tray-bridge/web-service-supervisor.json（与 webServiceStatePath 同口径）。 */
+export function webServiceSupervisorPath(home) {
+  return join(resolveHomeDir(home), "tray-bridge", WEB_SERVICE_SUPERVISOR_FILE);
+}
+
 export function webServiceLauncherPathFor(dshHome) {
   return join(trayBridgeDirFor(dshHome), WEB_SERVICE_LAUNCHER_FILE);
 }
@@ -200,4 +205,172 @@ export function chooseWebEntry(webService, desktop) {
     return { kind: "desktop", url: desktop.guiUrl, origin: desktop.origin };
   }
   return null;
+}
+
+const WEB_SERVICE_PROBE_DEFAULT_TIMEOUT_MS = 1500;
+const WEB_EXISTING_ENTRY_DEFAULT_GRACE_MS = 3000;
+const WEB_EXISTING_ENTRY_DEFAULT_POLL_MS = 500;
+const WEB_READY_DEFAULT_TIMEOUT_MS = 70_000;
+const WEB_READY_DEFAULT_LAUNCHER_TIMEOUT_MS = 15_000;
+const WEB_READY_DEFAULT_POLL_MS = 500;
+
+const WEB_READY_LAUNCHER_EXITED_ERROR = "网页版服务启动器已退出，未等到入口就绪";
+const WEB_READY_LAUNCHER_MISSING_ERROR = "网页版启动器未运行（可能启动失败）";
+const WEB_READY_TIMEOUT_ERROR = "等待网页版服务就绪超时";
+
+function asOptions(options) {
+  return options !== null && typeof options === "object" ? options : {};
+}
+
+function sleepFor(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 入口状态三态（含 absent）判定：
+ *   absent      —— 没有有效状态文件
+ *   dead        —— pid 不再存活（不探活）
+ *   live        —— HTTP 探活有应答
+ *   unreachable —— pid 活着但探活失败/超时（瞬时繁忙，不应直接判定为无服务）
+ * 不抛异常。
+ * @returns {Promise<{ status: "absent"|"dead"|"live"|"unreachable", state: object|null }>}
+ */
+export async function inspectWebServiceState(raw, options = {}) {
+  const opts = asOptions(options);
+  const state = parseWebServiceState(raw);
+  if (state === null) return { status: "absent", state: null };
+  const isAlive = typeof opts.isAlive === "function" ? opts.isAlive : isPidAlive;
+  let alive = false;
+  try {
+    alive = isAlive(state.pid) === true;
+  } catch {
+    alive = false;
+  }
+  if (!alive) return { status: "dead", state: null };
+  const probe = typeof opts.probe === "function" ? opts.probe : probeHttpUrl;
+  const timeoutMs =
+    Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0 ? opts.timeoutMs : WEB_SERVICE_PROBE_DEFAULT_TIMEOUT_MS;
+  let ok = false;
+  try {
+    ok = (await probe(state.origin, timeoutMs)) === true;
+  } catch {
+    ok = false;
+  }
+  return ok ? { status: "live", state } : { status: "unreachable", state };
+}
+
+/**
+ * 已有入口处于 unreachable 时给一段宽限期重试，避免把瞬时 BUSY/超时误判为无服务
+ * 而重复拉起一个 launcher。非 unreachable 立即返回；宽限到期返回最后一次结果。
+ * 不抛异常。
+ * @returns {Promise<{ status: "absent"|"dead"|"live"|"unreachable", state: object|null }>}
+ */
+export async function waitForExistingWebServiceEntry(options = {}) {
+  const opts = asOptions(options);
+  const readEntry = typeof opts.readEntry === "function" ? opts.readEntry : null;
+  const graceMs =
+    Number.isFinite(opts.graceMs) && opts.graceMs >= 0 ? opts.graceMs : WEB_EXISTING_ENTRY_DEFAULT_GRACE_MS;
+  const pollMs =
+    Number.isFinite(opts.pollMs) && opts.pollMs > 0 ? opts.pollMs : WEB_EXISTING_ENTRY_DEFAULT_POLL_MS;
+  const now = typeof opts.now === "function" ? opts.now : Date.now;
+  const sleep = typeof opts.sleep === "function" ? opts.sleep : sleepFor;
+  const startedAt = now();
+  let last = { status: "absent", state: null };
+  if (readEntry === null) return last;
+  for (;;) {
+    try {
+      const entry = await readEntry();
+      last = entry !== null && typeof entry === "object" ? entry : { status: "absent", state: null };
+    } catch {
+      last = { status: "absent", state: null };
+    }
+    if (last.status !== "unreachable") return last;
+    if (now() - startedAt >= graceMs) return last;
+    try {
+      await sleep(pollMs);
+    } catch {
+      return last;
+    }
+  }
+}
+
+/**
+ * 等按需网页版服务就绪（launcher 已拉起之后）：
+ *   1. 入口就绪（readLiveState 非 null）→ 成功；
+ *   2. 见到过存活的 supervisor 后它退出/消失 → 再读一次入口，仍无则提前失败；
+ *   3. 从未见到存活 supervisor 且超过 launcherTimeoutMs → 启动器未运行，提前失败；
+ *   4. 整体超过 timeoutMs → timedOut=true。
+ * 假钟（now/sleep）可注入；不抛异常。
+ * @returns {Promise<{ state: object|null, error: string|null, timedOut: boolean }>}
+ */
+export async function waitForWebServiceReady(options = {}) {
+  const opts = asOptions(options);
+  const readLiveState = typeof opts.readLiveState === "function" ? opts.readLiveState : null;
+  const readSupervisorPid = typeof opts.readSupervisorPid === "function" ? opts.readSupervisorPid : null;
+  const isAlive = typeof opts.isAlive === "function" ? opts.isAlive : isPidAlive;
+  const sleep = typeof opts.sleep === "function" ? opts.sleep : sleepFor;
+  const now = typeof opts.now === "function" ? opts.now : Date.now;
+  const timeoutMs =
+    Number.isFinite(opts.timeoutMs) && opts.timeoutMs >= 0 ? opts.timeoutMs : WEB_READY_DEFAULT_TIMEOUT_MS;
+  const launcherTimeoutMs =
+    Number.isFinite(opts.launcherTimeoutMs) && opts.launcherTimeoutMs >= 0
+      ? opts.launcherTimeoutMs
+      : WEB_READY_DEFAULT_LAUNCHER_TIMEOUT_MS;
+  const pollMs = Number.isFinite(opts.pollMs) && opts.pollMs > 0 ? opts.pollMs : WEB_READY_DEFAULT_POLL_MS;
+  const startedAt = now();
+  let sawSupervisor = false;
+
+  const readState = async () => {
+    if (readLiveState === null) return null;
+    try {
+      const state = await readLiveState();
+      return state !== null && state !== undefined ? state : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const supervisorAlive = async () => {
+    if (readSupervisorPid === null) return false;
+    let pid;
+    try {
+      pid = await readSupervisorPid();
+    } catch {
+      return false;
+    }
+    if (!Number.isInteger(pid) || pid <= 0) return false;
+    try {
+      return isAlive(pid) === true;
+    } catch {
+      return false;
+    }
+  };
+
+  for (;;) {
+    const state = await readState();
+    if (state !== null) return { state, error: null, timedOut: false };
+
+    const alive = await supervisorAlive();
+    if (alive) sawSupervisor = true;
+
+    if (sawSupervisor && !alive) {
+      const late = await readState();
+      if (late !== null) return { state: late, error: null, timedOut: false };
+      return { state: null, error: WEB_READY_LAUNCHER_EXITED_ERROR, timedOut: false };
+    }
+
+    if (!sawSupervisor && now() - startedAt >= launcherTimeoutMs) {
+      return { state: null, error: WEB_READY_LAUNCHER_MISSING_ERROR, timedOut: false };
+    }
+
+    if (now() >= startedAt + timeoutMs) {
+      return { state: null, error: WEB_READY_TIMEOUT_ERROR, timedOut: true };
+    }
+
+    try {
+      await sleep(pollMs);
+    } catch {
+      return { state: null, error: WEB_READY_TIMEOUT_ERROR, timedOut: true };
+    }
+  }
 }
