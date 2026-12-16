@@ -5,13 +5,14 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 
 import {
   buildDshCliCommand,
   captureWebServiceStateFile,
   detectRunningWebService,
+  resolveDshPluginCli,
   restoreWebServiceStateFile,
   runOfficialInstall,
   runProbe,
@@ -28,10 +29,43 @@ function writeJson(path, value) {
 
 function unpackedInstall(root) {
   const installRoot = join(root, "install");
-  const bin = join(installRoot, "resources", "app", "dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
+  const app = join(installRoot, "resources", "app");
+  const bin = join(app, "dsh", "node_modules", "@deepseek-ai", "dsh", "lib", "bin.js");
   mkdirSync(join(bin, ".."), { recursive: true });
   writeFileSync(bin, "// cli\n");
-  return { installRoot, bin };
+  const hostCli = join(app, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
+  mkdirSync(join(hostCli, ".."), { recursive: true });
+  writeFileSync(hostCli, "// desktop cli shim\n");
+  return { installRoot, bin, hostCli };
+}
+
+function writeAsar(asarPath, files) {
+  const tree = { files: {} };
+  const contents = [];
+  let offset = 0;
+  for (const [relPath, data] of Object.entries(files)) {
+    const parts = relPath.split("/");
+    let node = tree;
+    for (const part of parts.slice(0, -1)) {
+      node.files[part] ??= { files: {} };
+      node = node.files[part];
+    }
+    const buffer = Buffer.from(data, "utf8");
+    node.files[parts.at(-1)] = { size: buffer.length, offset: String(offset) };
+    contents.push(buffer);
+    offset += buffer.length;
+  }
+  const json = Buffer.from(JSON.stringify(tree), "utf8");
+  const padded = Math.ceil((8 + json.length) / 4) * 4;
+  const header = Buffer.alloc(padded);
+  header.writeUInt32LE(padded - 4, 0);
+  header.writeUInt32LE(json.length, 4);
+  json.copy(header, 8);
+  const outer = Buffer.alloc(8);
+  outer.writeUInt32LE(padded - 4, 0);
+  outer.writeUInt32LE(padded, 4);
+  mkdirSync(dirname(asarPath), { recursive: true });
+  writeFileSync(asarPath, Buffer.concat([outer, header, ...contents]));
 }
 
 class FakeChild extends EventEmitter {
@@ -60,10 +94,10 @@ function fakeSpawnOf(child, onSpawn) {
   return spawn;
 }
 
-test("buildDshCliCommand：unpacked 无 exe 回退 node；有 exe 用 Electron-as-Node；packed 无 exe 报错", () => {
+test("buildDshCliCommand：plugin 命令优先桌面 CLI shim（内置 pnpm），缺失回退 dsh/lib/bin.js；探测仍用 bin.js；packed 读 asar", () => {
   const root = tempDir();
   try {
-    const { installRoot, bin } = unpackedInstall(root);
+    const { installRoot, bin, hostCli } = unpackedInstall(root);
     const nodeCmd = buildDshCliCommand({
       installRoot,
       dshHome: join(root, "home"),
@@ -74,10 +108,23 @@ test("buildDshCliCommand：unpacked 无 exe 回退 node；有 exe 用 Electron-a
     });
     assert.equal(nodeCmd.mode, "node");
     assert.equal(nodeCmd.command, "node");
-    assert.deepEqual(nodeCmd.args, [bin, "plugin", "--profile", "web", "install"]);
+    assert.equal(nodeCmd.cli, hostCli);
+    assert.deepEqual(nodeCmd.args, [hostCli, "plugin", "--profile", "web", "install"]);
     assert.equal(nodeCmd.env.DSH_HOME, join(root, "home"));
 
-    // 放一个桌面 exe → 使用 <exe> --expose-internals <cli> ... + ELECTRON_RUN_AS_NODE
+    // 非 plugin（web 宿主探测/启动）沿用 dsh/lib/bin.js
+    const probeCmd = buildDshCliCommand({
+      installRoot,
+      dshHome: join(root, "home"),
+      cliArgs: ["--profile", "web", "--no-open"],
+      desktopExe: null,
+      execPath: "node",
+      baseEnv: {},
+    });
+    assert.equal(probeCmd.cli, bin);
+    assert.deepEqual(probeCmd.args, [bin, "--profile", "web", "--no-open"]);
+
+    // 放一个桌面 exe → 使用 <exe> --expose-internals <桌面 CLI shim> ... + ELECTRON_RUN_AS_NODE
     const exe = join(installRoot, "DeepSeek Harness.exe");
     writeFileSync(exe, "");
     const exeCmd = buildDshCliCommand({
@@ -88,19 +135,61 @@ test("buildDshCliCommand：unpacked 无 exe 回退 node；有 exe 用 Electron-a
     });
     assert.equal(exeCmd.mode, "desktop-exe");
     assert.equal(exeCmd.command, exe);
-    assert.deepEqual(exeCmd.args, ["--expose-internals", bin, "plugin", "--profile", "web", "install"]);
+    assert.deepEqual(exeCmd.args, ["--expose-internals", hostCli, "plugin", "--profile", "web", "install"]);
     assert.equal(exeCmd.env.ELECTRON_RUN_AS_NODE, "1");
 
-    // packed：app.asar 存在但只有 unpacked 残留 → resolveDshCli 返回 asar 内路径；无 exe 必须拒绝
+    // 缺失桌面 CLI shim → plugin 回退 dsh/lib/bin.js（要求 PATH 有 pnpm）
+    rmSync(hostCli);
+    const fallbackCmd = buildDshCliCommand({
+      installRoot,
+      dshHome: join(root, "home"),
+      cliArgs: ["plugin", "--profile", "web", "install"],
+      desktopExe: null,
+      execPath: "node",
+      baseEnv: {},
+    });
+    assert.equal(fallbackCmd.cli, bin);
+    assert.deepEqual(fallbackCmd.args, [bin, "plugin", "--profile", "web", "install"]);
+    mkdirSync(dirname(hostCli), { recursive: true });
+    writeFileSync(hostCli, "// desktop cli shim\n");
+
+    // packed：app.asar 内存在 dsh-desktop-host/lib/cli.js → plugin 用 asar 内 shim；unpacked 残留被忽略
+    const asarPath = join(installRoot, "resources", "app.asar");
+    writeAsar(asarPath, {
+      "dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js": "// packed host cli\n",
+      "dsh/node_modules/@deepseek-ai/dsh/lib/bin.js": "// packed bin\n",
+    });
+    const packedHostCli = join(asarPath, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib", "cli.js");
+    assert.equal(resolveDshPluginCli(installRoot), packedHostCli);
+    const packedCmd = buildDshCliCommand({
+      installRoot,
+      dshHome: join(root, "home"),
+      cliArgs: ["plugin", "--profile", "web", "install"],
+      baseEnv: {},
+    });
+    assert.equal(packedCmd.cli, packedHostCli);
+    assert.deepEqual(packedCmd.args, ["--expose-internals", packedHostCli, "plugin", "--profile", "web", "install"]);
+
+    // packed 且 asar 内没有桌面 CLI shim → resolveDshPluginCli 返回 null（不回退陈旧 unpacked），plugin 回退 asar 内 bin.js
+    rmSync(asarPath);
+    writeAsar(asarPath, { "dsh/node_modules/@deepseek-ai/dsh/lib/bin.js": "// packed bin\n" });
+    assert.equal(resolveDshPluginCli(installRoot), null);
+    const packedFallback = buildDshCliCommand({
+      installRoot,
+      dshHome: join(root, "home"),
+      cliArgs: ["plugin", "--profile", "web", "install"],
+      baseEnv: {},
+    });
+    assert.equal(packedFallback.mode, "desktop-exe");
+    assert.match(packedFallback.cli.replace(/\\/g, "/"), /app\.asar\/dsh\/node_modules\/@deepseek-ai\/dsh\/lib\/bin\.js$/);
+    assert.deepEqual(packedFallback.args.slice(0, 2), ["--expose-internals", packedFallback.cli]);
+
+    // packed 无 exe 必须拒绝（桌面 exe 已在前面被删掉/重新创建控制）
     rmSync(exe);
-    writeFileSync(join(installRoot, "resources", "app.asar"), "stub");
     assert.throws(
-      () => buildDshCliCommand({ installRoot, dshHome: join(root, "home"), cliArgs: ["x"], desktopExe: null }),
+      () => buildDshCliCommand({ installRoot, dshHome: join(root, "home"), cliArgs: ["plugin", "--profile", "web", "install"], desktopExe: null }),
       /packed（app\.asar）布局.*找不到桌面端 exe/,
     );
-    writeFileSync(exe, "");
-    const packedCmd = buildDshCliCommand({ installRoot, dshHome: join(root, "home"), cliArgs: ["x"], baseEnv: {} });
-    assert.equal(packedCmd.cli.endsWith("app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js") || packedCmd.cli.includes("app.asar"), true);
 
     // 完全找不到 CLI → 抛错
     const empty = tempDir();
@@ -148,7 +237,7 @@ test("runOfficialInstall：命令/参数/环境/输出捕获、非零退出透�
     assert.equal(result.timedOut, false);
     assert.match(result.stdout, /stdout line/);
     assert.match(result.stderr, /stderr line/);
-    assert.equal(result.args[0].endsWith("bin.js"), true);
+    assert.match(result.args[0].replace(/\\/g, "/"), /dsh-desktop-host\/lib\/cli\.js$/);
     assert.deepEqual(result.args.slice(1), ["plugin", "--profile", "web", "install"]);
     assert.equal(spawn.calls[0].options.cwd, webProfileDir);
     assert.equal(spawn.calls[0].options.env.DSH_HOME, dshHome);
@@ -186,6 +275,22 @@ test("runOfficialInstall：命令/参数/环境/输出捕获、非零退出透�
       }),
       (error) => error.code === "install-spawn-failed" && /spawn EACCES/.test(error.message),
     );
+
+    // 超时后进程对 kill 无反应（不 emit close）→ 兜底在 killGraceMs 内强制 settle，不永久挂起
+    const stuck = new FakeChild();
+    stuck.kill = function kill() {
+      this.killCalls.push("noop");
+    };
+    const stuckResult = await runOfficialInstall({
+      installRoot, dshHome, desktopExe: null, execPath: "node", baseEnv: {},
+      spawn: fakeSpawnOf(stuck),
+      platform: "linux",
+      timeoutMs: 10,
+      killGraceMs: 10,
+    });
+    assert.equal(stuckResult.timedOut, true);
+    assert.equal(stuckResult.abandoned, true);
+    assert.equal(stuckResult.code, null);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -205,10 +310,41 @@ test("detectRunningWebService：state/supervisor 任一 pid 存活即运行中�
     );
     writeFileSync(join(trayDir, "web-service-supervisor.json"), JSON.stringify({ version: 1, pid: 222, origin: "http://127.0.0.1:3080" }));
 
-    const stateAlive = detectRunningWebService({ dshHome: home, isPidAlive: (pid) => pid === 111 });
+    const verified = [];
+    const stateAlive = detectRunningWebService({
+      dshHome: home,
+      isPidAlive: (pid) => pid === 111,
+      verifyProcess: (pid, marker) => {
+        verified.push([pid, marker]);
+        return true;
+      },
+    });
     assert.deepEqual(stateAlive, { running: true, source: "web-service-state", pid: 111, origin: "http://127.0.0.1:3080" });
-    const supervisorAlive = detectRunningWebService({ dshHome: home, isPidAlive: (pid) => pid === 222 });
+    assert.deepEqual(verified, [[111, "--profile web"]]);
+    const supervisorAlive = detectRunningWebService({
+      dshHome: home,
+      isPidAlive: (pid) => pid === 222,
+      verifyProcess: (pid, marker) => {
+        verified.push([pid, marker]);
+        return true;
+      },
+    });
     assert.deepEqual(supervisorAlive, { running: true, source: "supervisor", pid: 222, origin: "http://127.0.0.1:3080" });
+    assert.deepEqual(verified.at(-1), [222, "supervisor.mjs"]);
+
+    // PID 存活但身份不匹配（PID 被复用）→ 不判运行中
+    assert.equal(
+      detectRunningWebService({ dshHome: home, isPidAlive: () => true, verifyProcess: () => false }).running,
+      false,
+    );
+    // 身份查询不可用（null，例如 PowerShell 不可用）→ 保守按运行中处理，避免并发改配置
+    const unverifiable = detectRunningWebService({
+      dshHome: home,
+      isPidAlive: (pid) => pid === 111,
+      verifyProcess: () => null,
+    });
+    assert.equal(unverifiable.running, true);
+    assert.equal(unverifiable.pid, 111);
     assert.equal(detectRunningWebService({ dshHome: home, isPidAlive: () => false }).running, false);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -229,9 +365,14 @@ test("stopWebService：只杀 web 服务 pid 并清状态文件；杀不掉报 s
 
     const alive = new Set([111, 222]);
     const killed = [];
+    const verifiedMarkers = [];
     const result = await stopWebService({
       dshHome: home,
       isPidAlive: (pid) => alive.has(pid),
+      verifyProcess: (pid, marker) => {
+        verifiedMarkers.push([pid, marker]);
+        return true;
+      },
       killPid: (pid) => {
         killed.push(pid);
         alive.delete(pid);
@@ -239,6 +380,7 @@ test("stopWebService：只杀 web 服务 pid 并清状态文件；杀不掉报 s
       wait: async () => {},
       timeoutMs: 100,
     });
+    assert.deepEqual(verifiedMarkers, [[222, "supervisor.mjs"], [111, "--profile web"]]);
     assert.deepEqual(killed, [222, 111], "先杀 supervisor 再杀宿主 pid");
     assert.deepEqual(result, { stopped: true, pids: [222, 111] });
     assert.equal(existsSync(join(trayDir, "web-service.json")), false);
@@ -256,6 +398,7 @@ test("stopWebService：只杀 web 服务 pid 并清状态文件；杀不掉报 s
       () => stopWebService({
         dshHome: home,
         isPidAlive: (pid) => pid === 333,
+        verifyProcess: () => true,
         killPid: () => {},
         wait: async () => { now += 1; },
         timeoutMs: 1,
@@ -264,6 +407,42 @@ test("stopWebService：只杀 web 服务 pid 并清状态文件；杀不掉报 s
     );
     assert.equal(existsSync(join(trayDir, "web-service-supervisor.json")), true);
     void now;
+
+    // PID 复用（身份不匹配 false）：不杀任何进程，按陈旧状态清理文件
+    const staleKills = [];
+    const stale = await stopWebService({
+      dshHome: home,
+      isPidAlive: (pid) => pid === 333,
+      verifyProcess: () => false,
+      killPid: (pid) => staleKills.push(pid),
+      wait: async () => {},
+      timeoutMs: 10,
+    });
+    assert.deepEqual(stale, { stopped: false, pids: [] });
+    assert.deepEqual(staleKills, []);
+    assert.equal(existsSync(join(trayDir, "web-service-supervisor.json")), false);
+
+    // 身份查询不可用（null）：拒绝停服、不杀进程、保留状态文件
+    writeFileSync(join(trayDir, "web-service-supervisor.json"), JSON.stringify({ version: 1, pid: 555, origin: "http://127.0.0.1:3080" }));
+    const unverifiableKills = [];
+    await assert.rejects(
+      () => stopWebService({
+        dshHome: home,
+        isPidAlive: (pid) => pid === 555,
+        verifyProcess: (pid, marker) => {
+          assert.equal(pid, 555);
+          assert.equal(marker, "supervisor.mjs");
+          return null;
+        },
+        killPid: (pid) => unverifiableKills.push(pid),
+        wait: async () => {},
+        timeoutMs: 10,
+      }),
+      (error) => error.code === "stop-service-failed" && /无法校验网页版服务进程身份/.test(error.message) && /555/.test(error.message),
+    );
+    assert.deepEqual(unverifiableKills, []);
+    assert.equal(existsSync(join(trayDir, "web-service-supervisor.json")), true);
+    rmSync(join(trayDir, "web-service-supervisor.json"), { force: true });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -385,6 +564,17 @@ test("runProbe：就绪且日志干净=成功；点名失败返回 failures；�
     });
     assert.equal(spawnError.ok, false);
     assert.match(spawnError.error, /无法启动探测宿主：ENOENT exe/);
+
+    // 假成功窗口：HTTP 探活碰到别的进程返回就绪，但探测宿主自己以非零码退出（如 EADDRINUSE）→ 不能算成功
+    const raceChild = new FakeChild();
+    const raceSpawn = fakeSpawnOf(raceChild, (child) => {
+      process.nextTick(() => child.emit("exit", 1, null));
+    });
+    const raceResult = await runProbe({ ...base, spawn: raceSpawn, probeHttp: async () => true, timeoutMs: 500 });
+    assert.equal(raceResult.ok, false);
+    assert.equal(raceResult.ready, true);
+    assert.equal(raceResult.exitCode, 1);
+    assert.match(raceResult.error, /探测宿主就绪后退出（code 1）/);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

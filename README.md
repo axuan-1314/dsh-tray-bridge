@@ -102,7 +102,7 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 - **入口级禁用**：生成本地 overlay bundle（`<DSH_HOME>/web-profile-compat/overlay/`，patch 为 `- id: <entry>\n  disabled: true`），追加到 web bundles 末尾；不改用户 patch、不改第三方插件。用户 `cordis.patch.yml` 在 bundle 之后应用，可覆盖 overlay。
 - **apply**：单槽事务快照 → 写配置 → 运行官方 `dsh plugin --profile web install` → 临时随机端口启动真实 web 宿主探测（只解析日志里 `skipping profile bundle` / `cannot resolve profile bundle` 明确点名的包；点名失败包隔离并重试，基础设施失败回滚且不隔离）→ 成功删事务快照（不保留历史备份）。探测前后快照/恢复 `tray-bridge/web-service.json`。
 - **不自动继承 desktop 的 `compatibility.json` 版本豁免**：plan 标 `needs-exemption` 并给出 `dsh plugin --profile web allow-version <pkg>@<ver> --dsh-version <runtime> --accept-risk`，由用户在 web profile 显式授权。
-- **网页版服务运行中**：apply 默认拒绝（`web-service-running`）；加 `--stop-service` 才只停 web 服务（不碰桌面端）。
+- **网页版服务运行中**：apply 默认拒绝（`web-service-running`）；加 `--stop-service` 才只停 web 服务（不碰桌面端；停服前先校验 PID 命令行身份，PID 被复用按陈旧状态清理不误杀，身份不可校验则拒绝并保留状态文件）。
 - **恢复**：失败/崩溃残留事务用 `recover` 恢复快照并重跑官方 install 对齐 `node_modules`；锁带属主 token，陈旧锁原子回收。
 
 ```powershell

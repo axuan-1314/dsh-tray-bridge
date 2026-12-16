@@ -49,6 +49,32 @@ test("semver：预发布与常用范围（与 DSH includePrerelease 口径一致
   assert.equal(satisfies("not-a-version", ">=0.3.0-0"), false);
   assert.equal(satisfies("0.4.0-rc.1", "<0.4"), false);
   assert.equal(satisfies("0.4.0-rc.1", "<0.4.0"), true);
+  // 连字符范围（includePrerelease 口径下界 -0）与带前缀通配符，与 node-semver 对齐
+  assert.equal(satisfies(RUNTIME, "0.3.0 - 0.4.0"), true);
+  assert.equal(satisfies(RUNTIME, "0.3.0 - 0.4"), true);
+  assert.equal(satisfies(RUNTIME, "0.3.0 - 0.3.0"), true);
+  assert.equal(satisfies("0.4.1", "0.3.0 - 0.4.0"), false);
+  assert.equal(satisfies("0.3.5", "0.3.0 - 0.3.0"), false);
+  assert.equal(satisfies("0.3.0-rc.3", "0.3.0-rc.1 - 0.4.0"), true);
+  assert.equal(satisfies("0.3.0-0", "0.3.0-rc.1 - 0.4.0"), false);
+  assert.equal(satisfies(RUNTIME, "0.3 - 0.4"), true);
+  assert.equal(satisfies("0.4.1", "0.3 - 0.4"), true);
+  assert.equal(satisfies("0.5.0-rc.1", "0.3 - 0.4"), false);
+  for (const wildcard of ["^*", "~*", "^x", "~x", "^X", "~X", "*"]) {
+    assert.equal(satisfies(RUNTIME, wildcard), true, wildcard);
+  }
+  // 极端范围：通配端点连字符、空 OR 比较集（与 node-semver includePrerelease 对齐）
+  assert.equal(satisfies(RUNTIME, "* - 0.4.0"), true);
+  assert.equal(satisfies("0.4.0", "* - 0.4.0"), true);
+  assert.equal(satisfies("0.4.1", "* - 0.4.0"), false);
+  assert.equal(satisfies(RUNTIME, "0.3.0 - *"), true);
+  assert.equal(satisfies("0.0.0", "0.3.0 - *"), false);
+  assert.equal(satisfies("0.0.0", "x - x"), true);
+  for (const emptyOr of ["||", "0.3.0 || ", "|| 0.3.0"]) {
+    assert.equal(satisfies("0.0.0", emptyOr), true, emptyOr);
+    assert.equal(satisfies(RUNTIME, emptyOr), true, emptyOr);
+  }
+  assert.equal(satisfies(RUNTIME, "garbage || >=0.3.0-0"), false);
 });
 
 test("内置表：只收 DSH 官方桌面专用包且结构校验严格", () => {
@@ -206,6 +232,32 @@ test("DSH 兼容需求：engines.dsh 独占；peers 聚合；workspace:* 视作�
   assert.deepEqual(badRange.requirements, { "engines.dsh": "nonsense" });
   const workspaceEngine = evaluateCompatibility({ name: "a", version: "1.0.0", engines: { dsh: "workspace:*" } }, {}, RUNTIME);
   assert.deepEqual(workspaceEngine.requirements, { "engines.dsh": "workspace:*" });
+
+  // 畸形字段与 DSH 同口径抛错（planner 会捕获为 compatibility-check-failed）
+  assert.throws(
+    () => evaluateCompatibility({ name: "a", version: "1.0.0", engines: ">=0.3.0" }, {}, RUNTIME),
+    /Plugin manifest engines must be an object/,
+  );
+  assert.throws(
+    () => evaluateCompatibility({ name: "a", version: "1.0.0", engines: { dsh: 123 } }, {}, RUNTIME),
+    /Plugin manifest engines\.dsh must be a string/,
+  );
+  assert.throws(
+    () => evaluateCompatibility({ name: "a", version: "1.0.0", peerDependencies: [] }, {}, RUNTIME),
+    /Plugin manifest peerDependencies must be an object/,
+  );
+  assert.throws(
+    () => evaluateCompatibility({ name: "a", version: "1.0.0", peerDependencies: { "@deepseek-ai/dsh-tools": 5 } }, {}, RUNTIME),
+    /peerDependencies\["@deepseek-ai\/dsh-tools"\] must be a string/,
+  );
+  assert.throws(
+    () => evaluateCompatibility({ version: "1.0.0", engines: { dsh: ">=0.4.0" } }, {}, RUNTIME),
+    /Plugin manifest name must be a non-empty string/,
+  );
+  assert.throws(
+    () => evaluateCompatibility({ name: "a", engines: { dsh: ">=0.4.0" } }, {}, RUNTIME),
+    /Plugin manifest version must be a non-empty string/,
+  );
 });
 
 test("DSH 兼容需求：精确 name@version + runtime 的 web 豁免才生效；命令提示", () => {

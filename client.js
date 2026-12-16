@@ -650,8 +650,11 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = React.useState("");
       const [busy, setBusy] = React.useState("");
       const aliveRef = React.useRef(true);
-      React.useEffect(() => () => {
-        aliveRef.current = false;
+      React.useEffect(() => {
+        aliveRef.current = true;
+        return () => {
+          aliveRef.current = false;
+        };
       }, []);
 
       const loadPlan = React.useCallback(async () => {
@@ -710,7 +713,12 @@ window.__ModuleLoader__.load({
           }
         } catch (error) {
           if (aliveRef.current) {
-            setError((action === "apply" ? "应用" : "恢复") + "失败：" + describeError(error));
+            setError(
+              (action === "apply" ? "应用" : "恢复") +
+                "请求失败：" +
+                describeError(error) +
+                "（若为超时，宿主可能仍在后台执行，请稍后点「查看计划」确认）",
+            );
           }
           return;
         } finally {

@@ -722,3 +722,53 @@ test("status：只读摘要含 policy/state/事务/锁/服务状态与 policyErr
     fx.cleanup();
   }
 });
+
+test("recover：使用事务记录的 webProfile 名对齐（自定义 profile 不重复传参也正确）；apply 写入事务的 webProfile 正确", async () => {
+  const fx = createFixture({ webProfile: "webx" });
+  try {
+    const before = fx.readWebManifest();
+    createTransaction(fx.dshHome, { token: "tx", webProfile: "webx", webProfileDir: fx.webDir, now: () => 0 });
+    fx.writeWebManifest({ name: "broken", dependencies: {}, dsh: { profile: { bundles: ["junk"] } } });
+
+    const installCalls = [];
+    const rec = createRecorder(fx, {
+      runInstall: async (options) => {
+        installCalls.push(options);
+        return { code: 0, stdout: "", stderr: "", timedOut: false, mode: "node" };
+      },
+    });
+    const result = await recover({
+      dshHome: fx.dshHome,
+      installRoot: fx.installRoot,
+      webProfile: "web",
+      ...rec.deps,
+    });
+    assert.equal(result.recovered, true);
+    assert.equal(result.webProfile, "webx");
+    assert.deepEqual(fx.readWebManifest(), before);
+    assert.equal(installCalls.length, 1);
+    assert.equal(installCalls[0].webProfile, "webx");
+    assert.equal(installCalls[0].webProfileDir, fx.webDir);
+    assert.equal(existsSync(transactionDirFor(fx.dshHome)), false);
+    assert.equal(readLockOwner(fx.dshHome), null);
+
+    // apply 在自定义 webProfile 下创建的事务 meta 记录同一个 webProfile 名（回滚/对齐也用它）
+    const installed = [];
+    const rec2 = createRecorder(fx, {
+      runInstall: async (options) => {
+        installed.push(options);
+        if (installed.length === 1) return { code: 1, stdout: "", stderr: "boom", timedOut: false };
+        return { code: 0, stdout: "", stderr: "", timedOut: false, mode: "node" };
+      },
+    });
+    await assert.rejects(
+      () => apply({ dshHome: fx.dshHome, installRoot: fx.installRoot, webProfile: "webx", ...rec2.deps }),
+      (error) => error.code === "install-failed",
+    );
+    assert.equal(installed.every((options) => options.webProfile === "webx" && options.webProfileDir === fx.webDir), true);
+    assert.equal(existsSync(transactionDirFor(fx.dshHome)), false);
+    assert.deepEqual(fx.readWebManifest(), before);
+  } finally {
+    fx.cleanup();
+  }
+});

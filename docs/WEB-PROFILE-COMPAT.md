@@ -145,13 +145,13 @@ node scripts/web-profile-compat.mjs recover
 
 1. **取锁**：`lock.json`（属主 token + pid）；活跃锁 → `lock-busy`；陈旧锁原子回收。
 2. **残留事务检查**：`transaction/` 存在（ready 或不完整）→ 拒绝 `needs-recover`，提示先 `recover`。
-3. **网页版服务检查**：`tray-bridge/web-service.json` 或 `web-service-supervisor.json` 中 pid 存活即视为运行中 → 默认拒绝 `web-service-running`（HTTP 409）。带 `--stop-service`（UI 路由无此参数，需 CLI 或先手动停服）时只 `taskkill /T /F` 这些 web 服务 pid 并清理对应状态文件，**不碰桌面端进程**。
+3. **网页版服务检查**：`tray-bridge/web-service.json` 或 `web-service-supervisor.json` 中 pid 存活**且命令行身份校验通过**（复用更新握手的 `processCommandMatches`：supervisor 含 `supervisor.mjs`、宿主含 `--profile web`）才视为运行中 → 默认拒绝 `web-service-running`（HTTP 409）。PID 存活但身份不匹配（PID 被复用）按陈旧状态忽略，不判运行中也不杀；身份查询不可用（`null`）时保守按运行中处理。带 `--stop-service`（CLI 与 host 路由 body `{stopService:true}` 支持；客户端 UI 未提供该选项，需 CLI 或先手动停服）时只对身份校验通过的 web 服务 pid 执行 `taskkill /T /F` 并清理对应状态文件，**不碰桌面端进程**；身份不匹配 → 不杀、仅清理陈旧文件；身份不可校验 → 拒绝 `stop-service-failed` 且不清理状态文件。
 4. **单槽事务快照**：建 `transaction/` → 复制 web `package.json`、`pnpm-lock.yaml`、`state.json`、overlay 两个文件（记录原本是否存在）→ 最后原子写 `tx.json`。没有 `tx.json` 的残留目录视为未完成（当时尚未改配置），`recover` 直接丢弃。
 5. **写配置**：生成/清理 overlay 文件 → 原子写 web `package.json`（保留其他字段；缺失时创建 `{ name: "dsh-profile-<webProfile>", private: true }` 风格的清单）。
-6. **官方 install**：`dsh plugin --profile <webProfile> install`。有桌面端 exe 时用 `<exe> --expose-internals <cli> plugin ...` + `ELECTRON_RUN_AS_NODE=1` + `DSH_HOME`（兼容 packed `app.asar`）；否则仅 unpacked 布局回退 `process.execPath`。失败 → 回滚。
+6. **官方 install**：`dsh plugin --profile <webProfile> install`。`plugin` 类命令优先使用官方桌面 CLI shim `@deepseek-ai/dsh-desktop-host/lib/cli.js`（packed 为 `resources/app.asar/...`，unpacked 为 `resources/app/...`，与 `resources/runtime/cli/bin/dsh.cmd` 同源）——它通过 `runCli({ packageManager })` 使用 DSH 安装自带的 pnpm，普通用户机不需要 PATH 上有 pnpm；仅当桌面 CLI shim 缺失时回退 `@deepseek-ai/dsh/lib/bin.js`（该路径要求 PATH 上有 pnpm）。有桌面端 exe 时用 `<exe> --expose-internals <cli> plugin ...` + `ELECTRON_RUN_AS_NODE=1` + `DSH_HOME`（兼容 packed `app.asar`）；否则仅 unpacked 布局回退 `process.execPath`。install 输出有超时（默认 180s；超时后杀进程树并兜底强制结束等待），失败 → 回滚。
 7. **启动探测**（apply 才探测，plan 只读）：
    - 取临时随机 loopback 端口，启动真实 web 宿主（同 exe/cli，`--profile web --no-open --host 127.0.0.1 --port <p>`，附加 `DSH_TELEMETRY_DISABLED=1` 减少副作用）；
-   - 轮询 loopback HTTP 就绪（任何响应）或进程退出/超时；采集 stdout+stderr 上限 256 KiB；
+   - 轮询 loopback HTTP 就绪（任何响应）或进程退出/超时（默认 70s，与既有网页版就绪等待一致）；就绪判定后若发现临时宿主自身已以非零码退出（例如端口被别的进程占用导致 `EADDRINUSE`，HTTP 探活碰到别的进程），按基础设施失败处理（`ready` 不参与 `ok`）；采集 stdout+stderr 上限 256 KiB；
    - 只解析明确点名的失败包：`dsh: skipping profile bundle "<pkg>" ...` 与 `dsh: cannot resolve profile bundle "<pkg>" ...`；
    - 探测前后快照并恢复 `<DSH_HOME>/tray-bridge/web-service.json`（真实宿主可能写它，避免覆盖正在运行服务的状态）；
    - 结束（无论成败）终止临时宿主进程树；
@@ -161,7 +161,7 @@ node scripts/web-profile-compat.mjs recover
    - 日志点名且点名包在当前 trial 的受管候选（非模板/必需、非 overlay）内 → **只隔离这些包**：回滚（恢复快照 + 重跑官方 install 对齐 node_modules + 清事务）→ 把隔离项写入 `state.json` → 重新规划重试（有限轮次，默认 4）。多次失败全部隔离后仍不成功才报 `probe-failed`。
    - 日志点名了不可归因的包、HTTP 未就绪、超时、端口占用、进程提前退出、探测抛异常等**基础设施/未归因错误** → 回滚并报 `probe-failed`，**不隔离任何插件**。
 9. **失败回滚**：恢复事务快照文件 → 重跑官方 install 对齐 node_modules → 清事务。若对齐 install 也失败 → 保留事务并报 `rollback-install-failed`，由 `recover` 重试。
-10. **崩溃残留**：任何一步崩溃后 `transaction/` 仍在；`recover` 恢复快照 → 官方 install → 成功后删事务（幂等，可重复执行）。`recover` 在网页版服务运行时同样拒绝（除非显式 `--stop-service`）。
+10. **崩溃残留**：任何一步崩溃后 `transaction/` 仍在（`tx.json` 记录 `webProfile` 名，恢复/对齐按事务记录的 profile 执行；目标路径按 `dshHome + webProfile + 固定 key 白名单` 重建，不信任 `tx.json` 里的任意 source 字段）；`recover` 恢复快照 → 官方 install → 成功后删事务（幂等，可重复执行）。`recover` 在网页版服务运行时同样拒绝（除非显式 `--stop-service`）。
 
 ## needs-exemption：不自动继承 desktop 豁免
 
@@ -182,7 +182,7 @@ node scripts/web-profile-compat.mjs <plan|status|apply|recover> [选项]
 选项：`--json`、`--stop-service`（apply/recover）、`--dsh-home <dir>`、`--install-root <dir>`、`--desktop-profile <name>`（默认 `desktop`）、`--web-profile <name>`（默认 `web`）、`-h/--help`。
 
 - 退出码：0 成功；1 失败（错误写到 stderr：`dsh-web-profile-compat (code): message` 或 `dsh-web-profile-compat: message`）。`--json` 时 stdout 只有 JSON。
-- 常见错误码：`lock-busy`、`needs-recover`、`web-service-running`、`stop-service-failed`、`install-failed`、`rollback-install-failed`、`recover-failed`、`probe-failed`。
+- 常见错误码：`lock-busy`、`transaction-exists`、`needs-recover`、`web-service-running`、`stop-service-failed`、`install-spawn-failed`、`install-failed`、`rollback-install-failed`、`recover-failed`、`probe-failed`。
 - `status --json` 输出 `{ ok, dshHome, dataDir, policy, policyError, state, transaction: { exists, state }, lock, serviceRunning, service }`。
 
 ## 托盘桥 host 路由与详情页区块
@@ -202,6 +202,7 @@ node scripts/web-profile-compat.mjs <plan|status|apply|recover> [选项]
 - 探测只验证 web 宿主能在 trial 配置下启动就绪且日志未点名 bundle 级加载失败，不等于对插件所有功能面（客户端组件、运行时交互）做完整兼容性测试；需要更严格验证的插件可在元数据声明 `compatible: "probe"` 或用户用策略排除。
 - overlay 在用户 `cordis.patch.yml` 之前应用，用户 patch 可覆盖其禁用；本方案不修改用户 patch。
 - 不修改第三方插件；profile 来源插件的可重装性取决于桌面 `dependencies` 的来源 spec（`link:`/`file:` 归一化为绝对路径；离线包需本机可访问）。
+- 客户端区块对 apply/recover 的 fetch 超时为 5 分钟；服务端最坏耗时（多轮 install 180s + probe 70s + 回滚对齐 install 180s）可能超过该值，超时后宿主仍可能继续在后台执行并持有锁，请稍后点「查看计划」确认，确认完成前不要重复 apply（必要时用 `status` 查看锁/事务）。后续可加服务端总时间预算或异步任务状态接口。
 - 不自动继承 desktop 版本豁免；需在 web profile 通过官方 `allow-version` 或插件管理器显式授权。
 - 已有隔离条目在插件版本变化后自动失效；也可手动编辑/删除 `state.json` 的 `quarantine`。
 - 单槽事务：同时只允许一个事务快照；成功即删，不保留历史备份；`transaction/` + `lock.json` 是恢复依赖。

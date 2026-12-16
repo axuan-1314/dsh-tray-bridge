@@ -1443,6 +1443,20 @@ test("WebCompatSection：读取失败/应用被拒（409）显示错误，失败
   assert.equal(ctx.byAttr("data-dtb-web-compat-apply")[0].props.disabled, false);
 });
 
+test("WebCompatSection：应用请求网络/超时异常提示宿主可能仍在后台执行", async (t) => {
+  const ctx = await setupEntry(t, "WebCompatSection", {}, (request) => {
+    if (request.url.endsWith("/web-compat/apply")) throw new Error("timeout");
+    throw new Error("unexpected: " + request.url);
+  });
+  ctx.byAttr("data-dtb-web-compat-apply")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  const text = ctx.text();
+  assert.match(text, /应用请求失败：网络不可达：timeout/);
+  assert.match(text, /若为超时，宿主可能仍在后台执行，请稍后点「查看计划」确认/);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-apply")[0].props.disabled, false);
+});
+
 test("DetailSectionEntry：托盘桥详情页内嵌网页版插件兼容区块（挂载不自动读计划，点击才请求）", async (t) => {
   const ctx = await setupEntry(
     t,

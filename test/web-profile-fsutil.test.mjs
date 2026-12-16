@@ -289,3 +289,66 @@ test("单槽事务：无 tx.json / 坏 tx.json 的残留目录按不完整丢弃
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("单槽事务：篡改 tx.json 的 entry.source / 未知 key / 非法 webProfile 不会越界删改任意路径", () => {
+  const home = tempDir();
+  try {
+    const webProfileDir = join(home, "profiles", "web");
+    mkdirSync(webProfileDir, { recursive: true });
+    writeFileSync(join(webProfileDir, "package.json"), "{}\n");
+    const victimDir = join(home, "victim");
+    mkdirSync(victimDir, { recursive: true });
+    const victim = join(victimDir, "important.txt");
+    writeFileSync(victim, "keep");
+
+    createTransaction(home, { token: "tx1", webProfileDir });
+    const txDir = transactionDirFor(home);
+    const metaPath = join(txDir, "tx.json");
+    const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+    assert.equal(meta.webProfile, "web");
+    meta.entries[0].source = victim;
+    meta.overlayDir = victimDir;
+    meta.statePath = victim;
+    writeFileSync(metaPath, JSON.stringify(meta));
+    writeFileSync(join(webProfileDir, "package.json"), "{changed}\n");
+    const restored = restoreTransactionFiles(home);
+    assert.equal(restored.restored, true);
+    assert.equal(readFileSync(join(webProfileDir, "package.json"), "utf8"), "{}\n", "按可信 key 路径恢复真实目标");
+    assert.equal(readFileSync(victim, "utf8"), "keep", "被篡改的 source/overlayDir/statePath 不被触碰");
+    clearTransaction(home);
+
+    // 未知 key → 判不完整并整体丢弃（不触碰任何文件）
+    createTransaction(home, { token: "tx2", webProfileDir });
+    const meta2 = JSON.parse(readFileSync(metaPath, "utf8"));
+    meta2.entries.push({ key: "evil", source: victim, existed: false, snapshot: "snapshot/x" });
+    writeFileSync(metaPath, JSON.stringify(meta2));
+    assert.deepEqual(readTransaction(home), { exists: true, state: "incomplete" });
+    assert.deepEqual(restoreTransactionFiles(home), { restored: false, discardedIncomplete: true });
+    assert.equal(readFileSync(victim, "utf8"), "keep");
+
+    // 非法 webProfile（路径穿越）→ 判不完整并整体丢弃
+    createTransaction(home, { token: "tx3", webProfileDir });
+    const meta3 = JSON.parse(readFileSync(metaPath, "utf8"));
+    meta3.webProfile = "../web";
+    writeFileSync(metaPath, JSON.stringify(meta3));
+    assert.equal(readTransaction(home).state, "incomplete");
+    assert.deepEqual(restoreTransactionFiles(home), { restored: false, discardedIncomplete: true });
+    assert.equal(existsSync(victim), true);
+
+    // 窄兼容旧格式事务（缺 webProfile，仅 webProfileDir 恰为 <dshHome>/profiles/<合法名>）→ 推导后仍可恢复
+    createTransaction(home, { token: "tx4", webProfileDir });
+    const meta4 = JSON.parse(readFileSync(metaPath, "utf8"));
+    delete meta4.webProfile;
+    writeFileSync(metaPath, JSON.stringify(meta4));
+    writeFileSync(join(webProfileDir, "package.json"), "{half-applied}\n");
+    const legacyInfo = readTransaction(home);
+    assert.equal(legacyInfo.state, "ready");
+    assert.equal(legacyInfo.meta.webProfile, "web");
+    const legacyRestored = restoreTransactionFiles(home);
+    assert.equal(legacyRestored.restored, true);
+    assert.equal(readFileSync(join(webProfileDir, "package.json"), "utf8"), "{}\n");
+    clearTransaction(home);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

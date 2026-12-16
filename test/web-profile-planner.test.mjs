@@ -255,6 +255,8 @@ test("needs-exemption：web profile 已有精确豁免时正常 include；deskto
     },
     webCompatibility: { "demo-exempt@1.0.0": ["0.3.0-rc.3"] },
   });
+  // 桌面若存在豁免文件也不会被读取（快照层只读 web compatibility.json）；这里显式塞入反证。
+  snapshot.desktop.compatibility = { "demo-exempt@1.0.0": ["0.3.0-rc.3"] };
   const plan = planWebProfile(snapshot, {});
   assert.equal(decisionOf(plan, "demo-exempt").action, "include");
   assert.deepEqual(plan.pendingExemptions, []);
@@ -408,6 +410,63 @@ test("overlay 条目但无 overlayDir/dshHome → 抛错；输入缺失硬字段
     () => planWebProfile({ desktop: { manifest: { dsh: { profile: { bundles: [] } } } } }, {}),
     /runtimeVersion is required/,
   );
+});
+
+test("state 丢失时的悬空 overlay 依赖会被清理；managed 里的必需/overlay 依赖受保护", () => {
+  // 场景 a：web 里残留 dsh-web-profile-compat-overlay 依赖，但当前无禁用条目且 managed 为空（state 丢失）
+  const staleOverlay = makeSnapshot({
+    desktopBundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-tray-bridge"],
+    desktopDeps: {},
+    bundles: {
+      "dsh-tray-bridge": { origin: "profile", manifest: pkg("dsh-tray-bridge", "0.3.6", { client: { platform: "web" } }) },
+    },
+    webBundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-tray-bridge"],
+    webDeps: {
+      "dsh-tray-bridge": "link:D:/web/tray-bridge",
+      [OVERLAY_PACKAGE_NAME]: "link:D:/stale/overlay",
+    },
+  });
+  const cleaned = planWebProfile(staleOverlay, { managed: { bundles: [], dependencies: [] } });
+  assert.equal(Object.prototype.hasOwnProperty.call(cleaned.trial.dependencies, OVERLAY_PACKAGE_NAME), false);
+  assert.deepEqual(cleaned.trial.bundles, ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-tray-bridge"]);
+  assert.deepEqual(cleaned.removedDependencies, [OVERLAY_PACKAGE_NAME]);
+  assert.equal(cleaned.hasChanges, true);
+
+  // 场景 b：损坏/手改的 managed.dependencies 含必需插件依赖 → 保留必需依赖与原 spec
+  const requiredInManaged = makeSnapshot({
+    desktopBundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-tray-bridge"],
+    desktopDeps: { "dsh-tray-bridge": "link:D:/desk/tray" },
+    bundles: {
+      "dsh-tray-bridge": { origin: "profile", manifest: pkg("dsh-tray-bridge", "0.3.6", { client: { platform: "web" } }) },
+    },
+    webBundles: ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-tray-bridge"],
+    webDeps: { "dsh-tray-bridge": "link:D:/web/tray-bridge" },
+  });
+  const kept = planWebProfile(requiredInManaged, {
+    managed: { bundles: [], dependencies: ["dsh-tray-bridge"] },
+  });
+  assert.equal(kept.trial.dependencies["dsh-tray-bridge"], "link:D:/web/tray-bridge");
+  assert.deepEqual(kept.removedDependencies, []);
+  assert.deepEqual(kept.trial.managed.dependencies, []);
+});
+
+test("畸形 DSH 兼容需求（engines 非对象）→ skip compatibility-check-failed 并给 warning", () => {
+  const snapshot = makeSnapshot({
+    desktopBundles: ["demo-bad-compat"],
+    desktopDeps: { "demo-bad-compat": "link:..\\..\\plugins\\demo-bad-compat" },
+    bundles: {
+      "demo-bad-compat": {
+        origin: "profile",
+        manifest: { ...pkg("demo-bad-compat", "1.0.0", { client: { platform: "web" } }), engines: ">=0.3.0" },
+      },
+    },
+  });
+  const plan = planWebProfile(snapshot, {});
+  assert.equal(decisionOf(plan, "demo-bad-compat").action, "skip");
+  assert.equal(decisionOf(plan, "demo-bad-compat").reason, "compatibility-check-failed");
+  assert.match(decisionOf(plan, "demo-bad-compat").message, /engines must be an object/);
+  assert.equal(plan.warnings.some((line) => line.includes("demo-bad-compat") && line.includes("DSH 兼容需求判定失败")), true);
+  assert.deepEqual(plan.includedBundles, []);
 });
 
 test("隔离名单版本变化自动失效；元数据 compatible:false 优先于策略 include", () => {
