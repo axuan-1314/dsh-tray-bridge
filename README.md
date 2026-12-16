@@ -22,6 +22,7 @@
 - **插件页统一入口**：在「插件 → 托盘桥」详情页查看真实状态（徽章 + 说明区块），一键启用 / 重新启用壳内桥，无需手动跑安装脚本。
 - **按需网页版**：点「在浏览器打开 GUI」时才拉起独立的 `dsh --profile web` 宿主（`http://127.0.0.1:3080`），不常驻、不登录自启；桌面版退出后网页版仍可用。
 - **更新握手**：DSH 桌面更新调用 `quitAndInstall` 前自动停掉网页版服务，避免安装器被占用的 exe 卡住。
+- **网页版插件兼容（可选模块）**：按通用规则、插件自声明 `dsh.webProfile` 与用户策略 `policy.json` 把桌面启用的插件带入网页版；未知插件 apply 时自动 trial 并在临时端口启动真实 web 宿主探测，启动日志明确点名失败才隔离；单槽事务，失败/崩溃可 `recover`。不改用户 `cordis.patch.yml` 与第三方插件。详见 [`docs/WEB-PROFILE-COMPAT.md`](docs/WEB-PROFILE-COMPAT.md)。
 - **零运行时依赖**：只用 Node 内置模块；浏览器半边只 `require("react")`；无构建步骤。
 
 ## 安装
@@ -91,6 +92,28 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 
 > 网页版服务已在运行时再次 `install` 会先停掉旧实例、等待旧端口释放，再写入新配置并启动新实例；若新端口被占用或启动器仍在运行会直接报错，不再把旧实例当成成功。
 
+## 网页版插件兼容（可选模块）
+
+`lib/web-profile-compat/` + CLI `scripts/web-profile-compat.mjs`：通用地把桌面 profile `dsh.profile.bundles` 中启用的 bundle 分类并带入网页版 profile（不是按本机插件清单写死）。
+
+- **判定**：web 模板/必需 → 官方桌面专用内置表 → 硬跳过（非 bundle/缺 manifest/electron 或 `dsh-desktop-host` 依赖/平台不支持）→ 隔离名单 → 用户策略 exclude → 插件元数据 `dsh.webProfile.compatible=false` → 用户策略 include → 元数据 `compatible:"probe"` → 元数据 `compatible:true` 或 `dsh.client.platform==="web"` → 非 web 平台跳过 → 其余走 `probe`。
+- **插件自声明**：`package.json` 的 `dsh.webProfile: { compatible: true|false|"probe", excludeEntries?: string[], reason?: string }`。
+- **用户策略**：`<DSH_HOME>/web-profile-compat/policy.json`（`include` / `exclude` / `excludeEntries`，全局入口级禁用）。
+- **入口级禁用**：生成本地 overlay bundle（`<DSH_HOME>/web-profile-compat/overlay/`，patch 为 `- id: <entry>\n  disabled: true`），追加到 web bundles 末尾；不改用户 patch、不改第三方插件。用户 `cordis.patch.yml` 在 bundle 之后应用，可覆盖 overlay。
+- **apply**：单槽事务快照 → 写配置 → 运行官方 `dsh plugin --profile web install` → 临时随机端口启动真实 web 宿主探测（只解析日志里 `skipping profile bundle` / `cannot resolve profile bundle` 明确点名的包；点名失败包隔离并重试，基础设施失败回滚且不隔离）→ 成功删事务快照（不保留历史备份）。探测前后快照/恢复 `tray-bridge/web-service.json`。
+- **不自动继承 desktop 的 `compatibility.json` 版本豁免**：plan 标 `needs-exemption` 并给出 `dsh plugin --profile web allow-version <pkg>@<ver> --dsh-version <runtime> --accept-risk`，由用户在 web profile 显式授权。
+- **网页版服务运行中**：apply 默认拒绝（`web-service-running`）；加 `--stop-service` 才只停 web 服务（不碰桌面端）。
+- **恢复**：失败/崩溃残留事务用 `recover` 恢复快照并重跑官方 install 对齐 `node_modules`；锁带属主 token，陈旧锁原子回收。
+
+```powershell
+node scripts/web-profile-compat.mjs plan [--json]      # 只读，不写盘不探测
+node scripts/web-profile-compat.mjs status [--json]
+node scripts/web-profile-compat.mjs apply [--stop-service]
+node scripts/web-profile-compat.mjs recover [--json]
+```
+
+桌面端「插件 → 托盘桥」详情页也内嵌「网页版插件兼容」区块（查看计划 / 应用到网页版 / 恢复上次失败，均显式点击触发）。完整规则、数据目录、元数据与策略格式、事务/锁/探测细节见 [`docs/WEB-PROFILE-COMPAT.md`](docs/WEB-PROFILE-COMPAT.md)。
+
 ## 停用、卸载与更新
 
 - **停用插件**：壳内桥 750ms 内把官方托盘还原为两项（不卸载桥、不重启 DSH）；重新**启用插件**即恢复三项。
@@ -138,6 +161,8 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 | `web-service-config.json`、`web-service-launch.vbs` | 网页版配置与隐藏启动器（UTF-16 LE + BOM，`web-service.mjs install` 生成） |
 | `web-service-supervisor.json`、`web-service.log` | launcher pid 文件与服务日志（token 打码，256 KiB 封顶） |
 
+`<DSH_HOME>/web-profile-compat/`（通用网页版插件兼容方案，可选模块；不写 `tray-bridge/`）下：`policy.json`（用户策略，手写）、`state.json`（managed / quarantine / overlayEntries / lastApply，机器维护）、`lock.json`（属主 token 锁）、`transaction/`（单槽事务快照，成功即删）、`overlay/`（本地 overlay bundle）。详见 [`docs/WEB-PROFILE-COMPAT.md`](docs/WEB-PROFILE-COMPAT.md)。
+
 ## 常见问题
 
 **为什么插件开关是开的，托盘却没变化？**
@@ -162,6 +187,7 @@ node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 - 仍是壳内桥，不是官方托盘 API：DSH 若改变 `main.js` 尾标、CLI 形状或托盘菜单结构，启用会失败并显示原因，需要更新插件适配；若 `main.js` 带本桥标记但片段形状不可识别，安装器会拒绝重装（不猜测剥离），需人工恢复官方 `main.js` 或更新插件。
 - 更新握手停网页版前会先用 `Win32_Process` 校验 PID 命令行（launcher 含 `supervisor.mjs`、宿主含 `--profile web`）；PID 被复用时按陈旧状态清理，不误杀无关进程。若 PowerShell/WMI 查询不可用（无法验证身份），会保留状态文件、不发停服也不强杀，留给下次握手或人工处理；宽限超时后仍按已验证的 pid `taskkill /T /F`。
 - 启用会强制结束 DSH 主进程（不走官方退出确认），所以有活跃任务时会先二次确认。
+- 网页版插件兼容（可选模块）的启动探测只验证 web 宿主能以 trial 配置启动就绪、且日志没有点名 bundle 级加载失败，并不等于对插件所有功能做完整兼容性测试；不会自动继承 desktop 的版本豁免，也不修改用户 `cordis.patch.yml`（用户 patch 可覆盖 overlay 禁用）；只处理主 `web` profile 名，锁仅在同一个 `<DSH_HOME>/web-profile-compat/` 内生效。
 
 ## 开发与测试
 

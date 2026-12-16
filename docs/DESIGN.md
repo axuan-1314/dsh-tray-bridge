@@ -23,6 +23,8 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | `client.js` | 浏览器半边 | 插件页三插槽（引导弹窗 / 徽章 / 详情区块）+ web 设置页 + `/poll` 指令轮询 + 共享状态 store |
 | `service/supervisor.mjs` | 一次性 launcher | spawn `dsh --profile web` 宿主并转发日志；宿主退出后自身退出 |
 | `scripts/web-service.mjs` | CLI | 写入配置/启动器、WMI 启动、状态查询、兜底 stop/uninstall |
+| `lib/web-profile-compat/*` | host（懒加载）/ CLI | 通用网页版插件兼容（可选模块）：规则/规划/overlay/单槽事务/真实宿主探测/恢复；不改 `bridge/` 核心 |
+| `scripts/web-profile-compat.mjs` | CLI | 网页版插件兼容 `plan/status/apply/recover`（JSON/文本输出） |
 
 **复制边界**：`bridge/` 下的 10 个模块会被整体复制到 `<DSH安装目录>/resources/app/lib/dsh-tray-bridge/`，由 `lib/install-lib.js` 的 `BRIDGE_MODULE_FILES` 清单管理（测试校验与目录一致）。它们不能 import `lib/`；常量重复（如 `SHELL_STATE_FILE`）由测试校验同值。新增/改名桥模块会改变安装副本，用户需重新启用。安装器还会在同一目录写入 `installed.json`（`{version,pluginVersion,installedAt}`）记录安装时的插件版本；它只是元数据，不参与漂移判定（漂移仍按 10 个模块逐字节比对）。
 
@@ -82,6 +84,15 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 `autoUpdater.quitAndInstall` 前同步调用 `requestGracefulStopSync()`：先用 `Win32_Process` 校验候选 PID 命令行（launcher 含 `supervisor.mjs`、宿主含 `--profile web`），不匹配视为 PID 复用并清理陈旧状态；查询不可用（三态 `null`）且没有已验证目标时保留状态文件、不发停服也不强杀。随后原子写入 stop 文件（tmp+rename）等 web 宿主优雅退出（宽限次数 `ceil(graceMs/pollMs)`，`graceMs=0` 不等待）；仍有残留才 `taskkill /PID /T /F`，按最终存活结果报告 `killedPids` / `remainingPids`，全部消失才清理状态文件。普通退出不碰网页版。
 - 网页版探活统一用 `bridge/web-service-state.js` 的 `probeHttpUrl`（`node:http`/`node:https`，收到响应头即成功），不受 WHATWG `fetch` 的 6000/10080 等禁用端口限制；托盘按需拉起用异步 PowerShell（`launchWebService`），不阻塞 Electron 主线程；`scripts/web-service.mjs` 的 `open` 用 `rundll32.exe url.dll,FileProtocolHandler` 传参，不经 `cmd.exe`。
 
+### 3.6 网页版插件兼容（可选模块，`lib/web-profile-compat/`）
+
+- **边界**：独立模块，托盘桥核心（`bridge/*.js`、3 个托盘动作、按需网页版、更新握手）不引用它；`lib/index.js` 只在请求时动态 `import("./web-profile-compat/engine.js")`。不改第三方插件、不改用户 `cordis.patch.yml`、不改 desktop profile；不随托盘桥启动自动同步、不做设置同步/HMR/长期备份。
+- **纯规划**：`snapshot.js` 读取 desktop/web profile 清单与 bundle manifest（安装目录 anchor 优先、profile 次之；packed `app.asar` 经 `asar.js` 读取），`planner.js` 按优先级（模板/必需 → 官方桌面专用内置表 → 硬跳过 → 隔离名单 → 策略 exclude → 元数据 false → 策略 include → 元数据 probe → 元数据 true / web 客户端 → 非 web 平台 → 其余 probe）+ DSH 版本兼容需求（web 豁免，不继承 desktop）生成 `desired`（不含 probe）与 `trial`（含 probe）及 `hasChanges`/`fingerprint`。`plan()` 只读。
+- **overlay**：include/probe 的元数据 `excludeEntries` 与策略全局 `excludeEntries` 合并去重写 `<DSH_HOME>/web-profile-compat/overlay/`（本地 bundle 包，`dsh.bundle.patch` 为 `- id: <entry>\n  disabled: true`），web 依赖用 `link:<绝对路径>`，bundle 名追加到 `dsh.profile.bundles` 末尾（用户 `cordis.patch.yml` 在其后应用，可覆盖）。
+- **apply**：`lock.json`（属主 token + pid，陈旧锁 rename 原子回收）→ 拒绝残留事务（提示 `recover`）→ 检测 web 服务在运行则默认拒绝（`--stop-service` 才只停 web 服务 pid）→ 单槽 `transaction/` 快照（web `package.json`/`pnpm-lock.yaml`、`state.json`、overlay 两文件；最后写 `tx.json` ready 标记）→ 写 overlay 与 web 清单 → 官方 `dsh plugin --profile web install`（有桌面 exe 时 `--expose-internals <cli>` + `ELECTRON_RUN_AS_NODE=1`，兼容 packed/unpacked）→ 随机端口真实 web 宿主探测（`DSH_TELEMETRY_DISABLED=1`；探测前后快照/恢复 `tray-bridge/web-service.json`；只解析 `skipping profile bundle` / `cannot resolve profile bundle` 点名的包）→ 成功提交 `state.json` 并删事务；点名且属 trial 受管候选的包隔离并重试（有限轮次）；基础设施/未归因失败回滚且不隔离；回滚 = 恢复快照 + 重跑官方 install 对齐 `node_modules` + 清事务（对齐失败保留事务）。
+- **recover / status**：`recover` 恢复快照 → 官方 install → 清事务（幂等；服务运行中拒绝）；`status` 只读摘要（policy/state/事务/锁/服务）。
+- **UI/路由**：`lib/index.js` 桌面分支懒加载注册 `GET /web-compat/plan`、`POST /web-compat/apply`、`POST /web-compat/recover`（默认鉴权 + loopback；冲突类 409，其他 500，`{ok:false,code,message}`）；`client.js` 的 `WebCompatSection` 嵌入 `plugins.detail.section`，挂载不自动请求，点击才读计划/应用/恢复（apply/recover 超时 5 分钟）。
+
 ## 4. 状态与数据
 
 ### 安装状态（`inspectBridge`）
@@ -111,6 +122,8 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 
 所有 JSON 写入均为同目录临时文件 + rename。
 
+`<DSH_HOME>/web-profile-compat/`（可选模块，不写 `tray-bridge/`）：`policy.json`（用户手写策略）、`state.json`（managed/quarantine/overlayEntries/lastApply）、`lock.json`（属主 token 锁）、`transaction/`（单槽事务快照，成功即删）、`overlay/`（本地 overlay bundle）。详见 [`WEB-PROFILE-COMPAT.md`](WEB-PROFILE-COMPAT.md)。
+
 ## 5. Host 路由
 
 | 路径 | 方法 | 宿主 | 鉴权与说明 |
@@ -120,6 +133,9 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | `/api/dsh-tray-bridge/enable` | POST | desktop | 同上；`{force?}`。已启用 → `200 {ok:true,already:true}`；活跃任务 → 409 `active-work`；成功 → 202 |
 | `/api/dsh-tray-bridge/poll?afterAction=N[&bootstrap=1]` | GET/HEAD | desktop | 同上；普通返回 `{actions,actionLastSeq,actionReset}`；`lastDeliveredSeq` 保证多客户端单次交付，`bootstrap=1` 只读返回 `{actions:[],actionLastSeq,deliveredSeq,actionReset:false}`、不推进交付游标 |
 | `/api/dsh-tray-bridge/tray/action` | POST | desktop | `auth:"anonymous"` + loopback + token；body `{token,action:"new-session"}`；超 4KB → 400 并 `connection: close` |
+| `/api/dsh-tray-bridge/web-compat/plan` | GET/HEAD | desktop | 默认鉴权 + loopback；懒加载可选模块，只读计划 |
+| `/api/dsh-tray-bridge/web-compat/apply` | POST | desktop | 默认鉴权 + loopback；body `{stopService?}`；冲突（`web-service-running`/`needs-recover`/`lock-busy`/`transaction-exists`/`stop-service-failed`）409，其余 500；错误体 `{ok:false,code?,message}` |
+| `/api/dsh-tray-bridge/web-compat/recover` | POST | desktop | 默认鉴权 + loopback；body `{stopService?}`；恢复残留事务并重跑官方 install |
 | `/api/dsh-tray-bridge/web/shutdown` | POST | web | 默认鉴权 + loopback；`{force?}` |
 
 路由守卫统一由 `host-util.allowRequest` 处理（非 loopback 403、方法不允许 405）。loopback 判定检查 remoteAddress、Host、Origin、`sec-fetch-site`（反 CSRF，不是授权边界）。
@@ -129,7 +145,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 - **桌面端注册**：
   - `plugins.bundle.activation`（key `dsh-tray-bridge`）：打开插件开关后若壳内桥非 active，弹引导弹窗，可一键启用（409 时二次确认）。
   - `plugins.detail.badge`（id `dsh-tray-bridge.badge`）：详情页标题旁真实状态徽章。
-  - `plugins.detail.section`（id `dsh-tray-bridge.section`）：作用说明 + 状态 + 启用/重新启用按钮。
+  - `plugins.detail.section`（id `dsh-tray-bridge.section`）：作用说明 + 状态 + 启用/重新启用按钮，并内嵌 `WebCompatSection`（网页版插件兼容：查看计划 / 应用到网页版 / 恢复上次失败；挂载不自动请求，apply/recover fetch 超时 5 分钟）。
 - **web profile**：`apply` 的 `/state` 模式探测与 `slots` 可用性解耦——无论 slots 是否存在都探测一次；`mode === "web"` 一律 `poller.stop()`；仅 slots 可用且未清理时追加注册 `settings.section`（网页版设置页）。
 - 请求超时：`fetchJson` 默认 5s（`AbortSignal.timeout`，不可用时不附；调用方自带 signal 不覆盖）；`/poll` 每拍新建 signal（默认 5s，可由 `fetchTimeoutMs` 覆写），超时/失败释放 `inFlight` 后下一拍继续。
 - bootstrap 游标：`createActionPoller` 首次 tick 带 `bootstrap=1`，优先对齐响应 `deliveredSeq`（旧宿主缺失/非法时回退 `actionLastSeq`），只增不减。
@@ -163,3 +179,4 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 - `removeBridge()` 已实现并有单测，但尚未接界面（目前只能停用或手动重装恢复 packed 布局）。
 - 停服兜底按 pid `taskkill`：0.3.5 起 kill 前已用 `Win32_Process` 校验命令行身份，PID 被复用时不会误杀；查询不可用（`null`）时保留状态文件且不发停服/不强杀，需人工或下次握手处理。
 - web profile 默认不含桌面端其它插件/MCP；两个宿主同写一个 `DSH_HOME`，没有官方多实例锁（设计上互斥）。
+- 网页版插件兼容（可选模块）：探测只验证 web 宿主能以 trial 配置启动就绪且日志未点名 bundle 级加载失败，不是完整功能兼容测试；不自动继承 desktop 版本豁免；overlay 可被用户 `cordis.patch.yml` 覆盖；不修改第三方插件与用户 patch；只处理主 `web` profile 名；单槽事务成功即删、不保留历史备份。

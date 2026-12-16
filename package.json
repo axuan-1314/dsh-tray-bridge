@@ -26,6 +26,7 @@
   "exports": {
     ".": "./lib/index.js",
     "./client": "./client.js",
+    "./web-profile-compat": "./lib/web-profile-compat/index.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
@@ -35,12 +36,14 @@
     "bridge",
     "service",
     "scripts/web-service.mjs",
+    "scripts/web-profile-compat.mjs",
     "client.js",
     "cordis.patch.yml",
     "locale",
     "docs/DESIGN.md",
     "docs/DETAIL.md",
     "docs/DETAIL.en.md",
+    "docs/WEB-PROFILE-COMPAT.md",
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
