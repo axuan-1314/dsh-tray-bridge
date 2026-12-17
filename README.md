@@ -1,5 +1,7 @@
 # dsh-tray-bridge · 托盘桥
 
+**简体中文** | [English](README.en.md)
+
 [![CI](https://github.com/axuan-1314/dsh-tray-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/axuan-1314/dsh-tray-bridge/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/axuan-1314/dsh-tray-bridge)](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest)
@@ -180,15 +182,6 @@ node --test "test/*.test.mjs"       # 仅运行测试
 ```
 
 发布流程见 [docs/RELEASING.md](docs/RELEASING.md)。
-
-## English Overview
-
-`dsh-tray-bridge` is an unofficial community plugin for DeepSeek Harness Desktop on Windows 10/11 x64 (DSH Desktop `>=0.3.0-0 <0.4.0`). It adds **New Session**, **Open in Browser**, and **Restart DeepSeek Harness** to the official tray menu without adding a new tray icon. It also includes an on-demand local web service and optional web-profile plugin compatibility.
-
-- Install via the DSH plugin index source: `git+https://github.com/axuan-1314/dsh-tray-bridge.git`, or download the `.tgz` / `.zip` assets from [GitHub Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest).
-- Requires Node.js 22+ for development and testing (`npm test`); the plugin has zero runtime dependencies and no build step.
-- This project is not affiliated with or endorsed by DeepSeek. Enabling the plugin modifies files in the DeepSeek Harness installation directory and may start a local loopback web service on demand; see [SECURITY.md](SECURITY.md) and [docs/DESIGN.md](docs/DESIGN.md).
-- Documentation is primarily in Chinese; see [docs/DETAIL.en.md](docs/DETAIL.en.md) for the English plugin detail copy.
 
 ## 许可证
 
