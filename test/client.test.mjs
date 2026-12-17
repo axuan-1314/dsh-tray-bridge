@@ -289,6 +289,8 @@ test("primaryActionVisible：确认区存在时主操作按钮不可见", () => 
 });
 
 test("fetchJson：附带超时 signal 且挂起请求会超时失败；调用方自带 signal 不被覆盖", async () => {
+  // 挂起请求仅靠 AbortSignal.timeout 触发失败，没有其他真实句柄；保活事件循环避免 Node 22 测试运行器提前判定未决 Promise。
+  const keepAlive = setInterval(() => {}, 1000);
   const originalFetch = globalThis.fetch;
   const seenSignals = [];
   globalThis.fetch = async (path, init) => {
@@ -315,6 +317,7 @@ test("fetchJson：附带超时 signal 且挂起请求会超时失败；调用方
     assert.equal(res.ok, true);
     assert.equal(seenSignals[1], controller.signal, "调用方自带 signal 不被覆盖");
   } finally {
+    clearInterval(keepAlive);
     globalThis.fetch = originalFetch;
   }
 });
@@ -394,55 +397,61 @@ test("createActionPoller：bootstrap 使用 deliveredSeq 对齐，不跳过未�
 });
 
 test("createActionPoller：一次 /poll 挂起超时后释放 inFlight，下一拍继续交付", async () => {
-  const signals = [];
-  let calls = 0;
-  const fetchStub = async (url, init) => {
-    calls += 1;
-    const signal = init?.signal;
-    signals.push(signal);
-    if (calls === 1) {
-      return { ok: true, json: async () => ({ actions: [], actionLastSeq: 0, actionReset: false }) };
-    }
-    if (calls === 2) {
-      return await new Promise((resolve, reject) => {
-        if (!signal) {
-          reject(new Error("缺少超时 signal"));
-          return;
-        }
-        signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true });
-      });
-    }
-    return {
-      ok: true,
-      json: async () => ({ actions: [{ seq: 1, action: "new-session" }], actionLastSeq: 1, actionReset: false }),
+  // 第二次请求仅靠 AbortSignal.timeout 触发失败，没有其他真实句柄；保活事件循环避免 Node 22 测试运行器提前判定未决 Promise。
+  const keepAlive = setInterval(() => {}, 1000);
+  try {
+    const signals = [];
+    let calls = 0;
+    const fetchStub = async (url, init) => {
+      calls += 1;
+      const signal = init?.signal;
+      signals.push(signal);
+      if (calls === 1) {
+        return { ok: true, json: async () => ({ actions: [], actionLastSeq: 0, actionReset: false }) };
+      }
+      if (calls === 2) {
+        return await new Promise((resolve, reject) => {
+          if (!signal) {
+            reject(new Error("缺少超时 signal"));
+            return;
+          }
+          signal.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true });
+        });
+      }
+      return {
+        ok: true,
+        json: async () => ({ actions: [{ seq: 1, action: "new-session" }], actionLastSeq: 1, actionReset: false }),
+      };
     };
-  };
-  const actions = [];
-  const poller = mod.__pure.createActionPoller({
-    fetch: fetchStub,
-    fetchTimeoutMs: 20,
-    onAction: (a) => actions.push(a),
-  });
-  await poller._tick();
-  assert.equal(poller.snapshot().bootstrapped, true, "第一次成功 bootstrap");
-  assert.equal(calls, 1);
-  assert.ok(signals[0] instanceof AbortSignal, "每次 tick 附带超时 signal");
+    const actions = [];
+    const poller = mod.__pure.createActionPoller({
+      fetch: fetchStub,
+      fetchTimeoutMs: 20,
+      onAction: (a) => actions.push(a),
+    });
+    await poller._tick();
+    assert.equal(poller.snapshot().bootstrapped, true, "第一次成功 bootstrap");
+    assert.equal(calls, 1);
+    assert.ok(signals[0] instanceof AbortSignal, "每次 tick 附带超时 signal");
 
-  const startedAt = Date.now();
-  await poller._tick();
-  assert.equal(calls, 2);
-  assert.ok(signals[1] instanceof AbortSignal, "第二次 tick 也有超时 signal");
-  assert.equal(signals[1].aborted, true, "挂起请求被超时 signal 中止");
-  assert.notEqual(signals[0], signals[1], "每次 tick 生成新的 timeout signal");
-  assert.ok(Date.now() - startedAt < 2000, "未等待默认超时");
+    const startedAt = Date.now();
+    await poller._tick();
+    assert.equal(calls, 2);
+    assert.ok(signals[1] instanceof AbortSignal, "第二次 tick 也有超时 signal");
+    assert.equal(signals[1].aborted, true, "挂起请求被超时 signal 中止");
+    assert.notEqual(signals[0], signals[1], "每次 tick 生成新的 timeout signal");
+    assert.ok(Date.now() - startedAt < 2000, "未等待默认超时");
 
-  await poller._tick();
-  assert.equal(calls, 3, "超时后 inFlight 已释放，下一拍继续请求");
-  assert.notEqual(signals[1], signals[2]);
-  assert.deepEqual(actions, ["new-session"]);
-  assert.equal(poller.snapshot().cursor, 1);
-  assert.equal(poller.snapshot().stopped, false);
-  poller.stop();
+    await poller._tick();
+    assert.equal(calls, 3, "超时后 inFlight 已释放，下一拍继续请求");
+    assert.notEqual(signals[1], signals[2]);
+    assert.deepEqual(actions, ["new-session"]);
+    assert.equal(poller.snapshot().cursor, 1);
+    assert.equal(poller.snapshot().stopped, false);
+    poller.stop();
+  } finally {
+    clearInterval(keepAlive);
+  }
 });
 
 test("executeAction：new-session → uiWorkspace.startSession(undefined)；未知动作忽略", () => {
