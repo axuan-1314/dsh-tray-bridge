@@ -16,8 +16,8 @@
         "zh": "托盘桥"
       },
       "description": {
-        "en": "Adds New Session / Open GUI in Browser / Restart DeepSeek Harness to the official system tray menu (no extra tray icon). Includes an on-demand web GUI service and update-handoff shutdown.",
-        "zh": "给 DeepSeek Harness 官方系统托盘右键菜单加三项：新建会话、在浏览器打开 GUI、重启 DeepSeek Harness（不新增托盘图标）。含按需网页版服务与更新握手停服。"
+        "en": "Adds New Session, Open in Browser, and Restart DeepSeek Harness to the DeepSeek Harness desktop tray menu without adding a tray icon. Includes on-demand web service and optional web plugin compatibility.",
+        "zh": "为 DeepSeek Harness 桌面版的系统托盘菜单增加新建会话、浏览器打开与重启三项快捷操作（不新增托盘图标），并提供按需网页版服务与网页版插件兼容能力。"
       },
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNiIgaGVpZ2h0PSIzNiIgdmlld0JveD0iMCAwIDM2IDM2IiBmaWxsPSJub25lIj4KICA8cmVjdCB4PSI1LjUiIHk9IjciIHdpZHRoPSIyNSIgaGVpZ2h0PSIxNyIgcng9IjMuNSIgc3Ryb2tlPSIjM2I4MmY2IiBzdHJva2Utd2lkdGg9IjIiLz4KICA8cGF0aCBkPSJNMTIgMjloMTIiIHN0cm9rZT0iIzNiODJmNiIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICA8Y2lyY2xlIGN4PSIxMS41IiBjeT0iMTUuNSIgcj0iMS41IiBmaWxsPSIjM2I4MmY2Ii8+CiAgPGNpcmNsZSBjeD0iMTgiIGN5PSIxNS41IiByPSIxLjUiIGZpbGw9IiMzYjgyZjYiLz4KICA8Y2lyY2xlIGN4PSIyNC41IiBjeT0iMTUuNSIgcj0iMS41IiBmaWxsPSIjM2I4MmY2Ii8+Cjwvc3ZnPgo=",
       "author": "axuan-1314",
@@ -27,12 +27,12 @@
       },
       "versions": [
         {
-          "version": "0.3.5",
-          "publishTimestamp": 1797448294,
+          "version": "0.3.6",
+          "publishTimestamp": 1797467497,
           "source": {
             "type": "git",
             "url": "https://github.com/axuan-1314/dsh-tray-bridge",
-            "commit": "238d05636ed91f18560e8cdaf23dc7e719f824e8"
+            "commit": "7e5de70390f1c3c6548cba5b9f9d253b8f7a93c1"
           },
           "engines": {
             "dsh": ">=0.3.0-0 <0.4.0"
