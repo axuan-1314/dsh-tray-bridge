@@ -5,8 +5,8 @@
     "zh": "axuan 的 DSH 插件库"
   },
   "description": {
-    "en": "Private plugin library for DeepSeek Harness, maintained by axuan-1314.",
-    "zh": "axuan-1314 的私有 DeepSeek Harness 插件库。"
+    "en": "Open-source DeepSeek Harness plugin library maintained by axuan-1314.",
+    "zh": "axuan-1314 的开源 DeepSeek Harness 插件库。"
   },
   "plugins": [
     {
