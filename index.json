@@ -27,12 +27,12 @@
       },
       "versions": [
         {
-          "version": "0.3.7",
-          "publishTimestamp": 1797468844,
+          "version": "0.3.8",
+          "publishTimestamp": 1797517191,
           "source": {
             "type": "git",
             "url": "https://github.com/axuan-1314/dsh-tray-bridge",
-            "commit": "0d17d62dcd8ee854a9674403bcb2182e69a8f3b9"
+            "commit": "20a9e3db6262abc32411fa49db5605f38f7c0d0d"
           },
           "engines": {
             "dsh": ">=0.3.0-0 <0.4.0"
@@ -57,12 +57,12 @@
       },
       "versions": [
         {
-          "version": "0.3.6",
-          "publishTimestamp": 1797515937,
+          "version": "0.3.7",
+          "publishTimestamp": 1797517191,
           "source": {
             "type": "git",
             "url": "https://github.com/axuan-1314/dsh-archive-manager",
-            "commit": "a6d0ccdf81567cc5f2ea0c2b855c46bb6600ec33"
+            "commit": "4f47bead04c7159e18728496568724e5ae9bf440"
           },
           "engines": {
             "dsh": ">=0.3.0-0 <0.4.0"
