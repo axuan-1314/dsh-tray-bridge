@@ -51,15 +51,7 @@ Quit DeepSeek Harness
 1. Download from [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest):
    - `dsh-tray-bridge-0.3.7.tgz`: install package containing the files required at runtime;
    - `dsh-tray-bridge-0.3.7.zip`: full source archive containing tests and documentation.
-2. In DSH **Plugins → Add Plugin**, select the archive or enter its absolute path.
-
-### Option 3: Local development link
-
-Link this repository in the DSH desktop profile's `cordis.patch.yml` or bundle dependencies:
-
-```
-link:<absolute path to this repository, e.g. D:/dev/dsh-tray-bridge>
-```
+2. In DSH **Plugins → Add Plugin**, select the install package `dsh-tray-bridge-0.3.7.tgz` or enter its absolute path.
 
 ## Usage
 
@@ -91,16 +83,16 @@ To verify: the detail page badge shows "In-shell bridge enabled" and the tray co
   ```
 - Optional "auto exit after all pages close": set `config.autoExitWhenPageClosed: true` for `dsh-tray-bridge` in `profiles/web/cordis.patch.yml` (or set the environment variable `DSH_TRAY_BRIDGE_WEB_AUTO_EXIT=1`). It triggers after the service has been online, has had no connections for at least 60 consecutive seconds, and has no active tasks.
 
-Management commands:
+Run the following commands from the plugin installation directory (the desktop profile's `node_modules/dsh-tray-bridge`):
 
 ```powershell
 node scripts/web-service.mjs install [--cwd <workspace>] [--port 3080]
 node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 ```
 
-Before enabling the web version for the first time, mount this plugin in `profiles/web/package.json` (`dependencies["dsh-tray-bridge"] = "link:<path to this repository>"`, add `dsh-tray-bridge` to `dsh.profile.bundles`, then run `pnpm install`), then run `web-service.mjs install`.
+Before enabling the web version for the first time, mount this plugin in the web profile (`profiles/web`): declare `dsh-tray-bridge` in `profiles/web/package.json` under `dependencies` (use the same source form as in the desktop profile `profiles/desktop/package.json`, e.g. `file:<absolute path to the install package>` for a release package install), add `dsh-tray-bridge` to `dsh.profile.bundles`, run `pnpm install`, then run `node scripts/web-service.mjs install`. Alternatively, use "Apply to Web" in the "Web Plugin Compatibility" area of the detail page to bring desktop plugins (including this one) into the web profile by rule.
 
-> If you use the web version, run `node scripts/web-service.mjs install` to install or update the launcher (handles encoding under non-ASCII paths).
+> After upgrading from a version earlier than 0.3.6, if you use the web version, re-run `node scripts/web-service.mjs install` to update the launcher (fixes encoding issues under non-ASCII paths).
 
 ### Web plugin compatibility (optional)
 
@@ -174,6 +166,14 @@ Common causes include plugin upgrades, missing or changed bridge modules, and lo
 ## Development and testing
 
 Requires Node.js 22 or later.
+
+For local development, link this repository in the DSH desktop profile (`profiles/desktop/package.json`) under `dependencies`:
+
+```json
+"dsh-tray-bridge": "link:<absolute path to the local repository>"
+```
+
+Make sure `dsh.profile.bundles` includes `dsh-tray-bridge`, then run `pnpm install` in that profile directory.
 
 ```bash
 npm test                            # syntax/JSON self-check + all tests

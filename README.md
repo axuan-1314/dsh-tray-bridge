@@ -51,15 +51,7 @@
 1. 从 [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) 下载：
    - `dsh-tray-bridge-0.3.7.tgz`：安装包，包含运行所需文件；
    - `dsh-tray-bridge-0.3.7.zip`：完整源码包，包含测试与文档。
-2. 在 DSH **插件 → 添加插件** 中选择压缩包，或填写压缩包的绝对路径。
-
-### 方式三：本地开发链接
-
-在 DSH 桌面 profile 的 `cordis.patch.yml` 或 bundle 依赖中链接本仓库：
-
-```
-link:<本仓库绝对路径，例如 D:/dev/dsh-tray-bridge>
-```
+2. 在 DSH **插件 → 添加插件** 中选择安装包 `dsh-tray-bridge-0.3.7.tgz`，或填写该文件的绝对路径。
 
 ## 使用
 
@@ -91,16 +83,16 @@ link:<本仓库绝对路径，例如 D:/dev/dsh-tray-bridge>
   ```
 - 可选「页面全部关闭后自动退出」：在 `profiles/web/cordis.patch.yml` 中为 `dsh-tray-bridge` 设置 `config.autoExitWhenPageClosed: true`（或设置环境变量 `DSH_TRAY_BRIDGE_WEB_AUTO_EXIT=1`）。条件为曾在线、连续断连至少 60 秒且无活跃任务。
 
-管理命令：
+在插件安装目录（DSH 桌面 profile 的 `node_modules/dsh-tray-bridge`）运行以下命令：
 
 ```powershell
 node scripts/web-service.mjs install [--cwd <工作区>] [--port 3080]
 node scripts/web-service.mjs status | start | stop | restart | open | uninstall
 ```
 
-首次启用网页版前，需在 `profiles/web/package.json` 中挂载本插件（`dependencies["dsh-tray-bridge"] = "link:<本仓库路径>"`，`dsh.profile.bundles` 加入 `dsh-tray-bridge`，然后执行 `pnpm install`），再运行 `web-service.mjs install`。
+首次启用网页版前，需在网页版 profile（`profiles/web`）中挂载本插件：在 `profiles/web/package.json` 的 `dependencies` 中声明 `dsh-tray-bridge`（来源写法与桌面版 `profiles/desktop/package.json` 一致，如发布包安装为 `file:<安装包绝对路径>`），将 `dsh-tray-bridge` 加入 `dsh.profile.bundles`，执行 `pnpm install`，再运行 `node scripts/web-service.mjs install`。也可通过详情页「网页版插件兼容」区域的「应用到网页版」按规则带入桌面插件（含本插件）。
 
-> 如使用网页版，请运行 `node scripts/web-service.mjs install` 安装或更新启动器（处理非 ASCII 路径下的编码问题）。
+> 从 0.3.6 之前的版本升级后，如使用网页版，请重新运行 `node scripts/web-service.mjs install` 以更新启动器（修复非 ASCII 路径下的编码问题）。
 
 ### 网页版插件兼容（可选）
 
@@ -174,6 +166,14 @@ node scripts/web-profile-compat.mjs recover [--json]
 ## 开发与测试
 
 需要 Node.js 22 及以上版本。
+
+本地开发调试时，可在 DSH 桌面 profile（`profiles/desktop/package.json`）的 `dependencies` 中链接本仓库：
+
+```json
+"dsh-tray-bridge": "link:<本地仓库绝对路径>"
+```
+
+确认 `dsh.profile.bundles` 包含 `dsh-tray-bridge` 后，在该 profile 目录执行 `pnpm install`。
 
 ```bash
 npm test                            # 语法/JSON 自检 + 全部测试
