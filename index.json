@@ -27,12 +27,12 @@
       },
       "versions": [
         {
-          "version": "0.3.6",
-          "publishTimestamp": 1797467497,
+          "version": "0.3.7",
+          "publishTimestamp": 1797468844,
           "source": {
             "type": "git",
             "url": "https://github.com/axuan-1314/dsh-tray-bridge",
-            "commit": "7e5de70390f1c3c6548cba5b9f9d253b8f7a93c1"
+            "commit": "0d17d62dcd8ee854a9674403bcb2182e69a8f3b9"
           },
           "engines": {
             "dsh": ">=0.3.0-0 <0.4.0"
