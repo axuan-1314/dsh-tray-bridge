@@ -209,6 +209,8 @@ test("buildDshCliCommand：plugin 命令优先桌面 CLI shim（内置 pnpm）�
 
 test("runOfficialInstall：命令/参数/环境/输出捕获、非零退出透传、超时杀进程、spawn 失败包装错误", async () => {
   const root = tempDir();
+  // 超时用例依赖 unref 的定时器触发，而假子进程没有真实句柄；保活事件循环，避免 Node 22 测试运行器提前判定未决 Promise。
+  const keepAlive = setInterval(() => {}, 1000);
   try {
     const { installRoot } = unpackedInstall(root);
     const dshHome = join(root, "home");
@@ -292,6 +294,7 @@ test("runOfficialInstall：命令/参数/环境/输出捕获、非零退出透�
     assert.equal(stuckResult.abandoned, true);
     assert.equal(stuckResult.code, null);
   } finally {
+    clearInterval(keepAlive);
     rmSync(root, { recursive: true, force: true });
   }
 });
