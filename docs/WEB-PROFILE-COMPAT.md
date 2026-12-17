@@ -165,7 +165,7 @@ node scripts/web-profile-compat.mjs recover
    - 日志尾部输出前对 `?token=`/`access_token=` 打码。
 8. **判定**：
    - HTTP 就绪且日志无失败点名 → 成功。写 `state.json`（managed / overlayEntries / lastApply），删除事务目录（不保留历史备份）。
-   - 日志点名且点名包在当前 trial 的受管候选（非模板/必需、非 overlay）内 → **只隔离这些包**：回滚（恢复快照 + 重跑官方 install 对齐 node_modules + 清事务）→ 把隔离项写入 `state.json` → 重新规划重试（有限轮次，默认 4）。多次失败全部隔离后仍不成功才报 `probe-failed`。
+   - 日志点名且点名包在当前 trial 的受管候选（非模板/必需、非 overlay）内 → **只隔离这些包**：回滚（恢复快照 + 重跑官方 install 对齐 node_modules + 清事务）→ 把隔离项写入 `state.json` → 重新规划并重试（默认最多 4 次）。多次失败全部隔离后仍不成功才报 `probe-failed`。
    - 日志点名了不可归因的包、HTTP 未就绪、超时、端口占用、进程提前退出、探测抛异常等**基础设施/未归因错误** → 回滚并报 `probe-failed`，**不隔离任何插件**。
 9. **失败回滚**：恢复事务快照文件 → 重跑官方 install 对齐 node_modules → 清事务。若对齐 install 也失败 → 保留事务并报 `rollback-install-failed`，由 `recover` 重试。
 10. **崩溃残留**：任何一步崩溃后 `transaction/` 仍在（`tx.json` 记录 `webProfile` 名，恢复/对齐按事务记录的 profile 执行；目标路径按 `dshHome + webProfile + 固定 key 白名单` 重建，不信任 `tx.json` 里的任意 source 字段）；`recover` 恢复快照 → 官方 install → 成功后删事务（幂等，可重复执行）。`recover` 在网页版服务运行时同样拒绝（除非显式 `--stop-service`）。
