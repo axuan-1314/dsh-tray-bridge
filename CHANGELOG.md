@@ -2,6 +2,23 @@
 
 本文件记录各版本的公开变更，格式遵循 Keep a Changelog，版本号遵循语义化版本。
 
+## [0.3.8] - 2026-12-17
+
+### 新增
+
+- 插件索引（`index.json`）新增 `dsh-archive-manager` 归档管理插件条目。
+
+### 变更
+
+- 补充英文 README、`SECURITY.md` 与 `CONTRIBUTING.md`，并补充非官方插件说明。
+- README 安装方式统一为插件索引安装、发布包安装与本地开发链接三种方式。
+- `package.json` 发布清单纳入 `README.en.md` 与 `SECURITY.md`。
+- 仓库启用 Windows CI（Node.js 22 / 24）。
+
+### 升级提示
+
+- 无需执行额外操作。
+
 ## [0.3.7] - 2026-12-17
 
 ### 修复

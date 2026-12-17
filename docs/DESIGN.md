@@ -1,6 +1,6 @@
 # dsh-tray-bridge 设计
 
-> 适用版本：0.3.7 · 目标宿主：DSH Desktop `>=0.3.0-0 <0.4.0`（Windows）
+> 适用版本：0.3.8 · 目标宿主：DSH Desktop `>=0.3.0-0 <0.4.0`（Windows）
 
 ## 1. 解决什么问题
 

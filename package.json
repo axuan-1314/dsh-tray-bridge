@@ -1,6 +1,6 @@
 {
   "name": "dsh-tray-bridge",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "private": true,
   "description": "为 DeepSeek Harness 桌面版的系统托盘菜单增加新建会话、浏览器打开与重启三项快捷操作（不新增托盘图标），并提供按需网页版服务与网页版插件兼容能力。",
   "author": "axuan-1314",

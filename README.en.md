@@ -20,7 +20,7 @@ Restart DeepSeek Harness
 Quit DeepSeek Harness
 ```
 
-- Current version: 0.3.7 (see [CHANGELOG.md](CHANGELOG.md))
+- Current version: 0.3.8 (see [CHANGELOG.md](CHANGELOG.md))
 - Requirements: Windows 10/11 x64; DSH Desktop `>=0.3.0-0 <0.4.0`
 - Release packages: [GitHub Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest)
 - License: MIT (see [LICENSE](LICENSE))
@@ -49,9 +49,9 @@ Quit DeepSeek Harness
 ### Option 2: Release package installation
 
 1. Download from [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest):
-   - `dsh-tray-bridge-0.3.7.tgz`: install package containing the files required at runtime;
-   - `dsh-tray-bridge-0.3.7.zip`: full source archive containing tests and documentation.
-2. In DSH **Plugins → Add Plugin**, select the install package `dsh-tray-bridge-0.3.7.tgz` or enter its absolute path.
+   - `dsh-tray-bridge-0.3.8.tgz`: install package containing the files required at runtime;
+   - `dsh-tray-bridge-0.3.8.zip`: full source archive containing tests and documentation.
+2. In DSH **Plugins → Add Plugin**, select the install package `dsh-tray-bridge-0.3.8.tgz` or enter its absolute path.
 
 ## Usage
 

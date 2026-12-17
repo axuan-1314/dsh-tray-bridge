@@ -20,7 +20,7 @@
 退出 DeepSeek Harness
 ```
 
-- 当前版本：0.3.7（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
+- 当前版本：0.3.8（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
 - 适配环境：Windows 10/11 x64；DSH Desktop `>=0.3.0-0 <0.4.0`
 - 发布包：[GitHub Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest)
 - 许可证：MIT（见 [LICENSE](LICENSE)）
@@ -49,9 +49,9 @@
 ### 方式二：发布包安装
 
 1. 从 [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) 下载：
-   - `dsh-tray-bridge-0.3.7.tgz`：安装包，包含运行所需文件；
-   - `dsh-tray-bridge-0.3.7.zip`：完整源码包，包含测试与文档。
-2. 在 DSH **插件 → 添加插件** 中选择安装包 `dsh-tray-bridge-0.3.7.tgz`，或填写该文件的绝对路径。
+   - `dsh-tray-bridge-0.3.8.tgz`：安装包，包含运行所需文件；
+   - `dsh-tray-bridge-0.3.8.zip`：完整源码包，包含测试与文档。
+2. 在 DSH **插件 → 添加插件** 中选择安装包 `dsh-tray-bridge-0.3.8.tgz`，或填写该文件的绝对路径。
 
 ## 使用
 
