@@ -137,7 +137,7 @@ async function waitForReady(timeoutMs = 70_000) {
  * 代为创建 wscript 启动器。
  *
  * 为什么不能用普通 spawn：DSH 的工具命令跑在 Windows Job（KILL_ON_JOB_CLOSE）里，
- * 后代进程会继承这个 Job，DSH 正常退出/重启时会被连带杀死（2026-12-14 实测）。
+ * 后代进程会继承这个 Job，DSH 正常退出/重启时会被连带终止。
  * WMI 创建的子进程不属于调用方 Job（用当前用户令牌），可跨 DSH 重启存活。
  */
 function startSupervisor() {

@@ -1,16 +1,16 @@
-// test/restart-intent.test.mjs —— 「重启」意图生命周期护航（desktop-bridge/restart-intent.js）。
+// test/restart-intent.test.mjs —— 「重启」意图生命周期测试（bridge/restart-intent.js）。
 //
-// 背景（2026-11-15 对抗复查坐实）：官方 before-quit 一律先拦截再确认，取消的退出
-// 到不了 will-quit；Electron 的 app.relaunch() 登记无撤销 API、多次登记还会叠加成
-// 多实例。所以壳内 bridge 的「重启」= 点击时只武装意图，will-quit 时消费并登记
-// relaunch；确认被取消 → 意图过期作废。这里用假钟把全部路径校验。
+// 官方 before-quit 会先拦截再确认，取消的退出不会到达 will-quit；Electron 的
+// app.relaunch() 登记无撤销 API，多次登记还会叠加为多实例。因此壳内 bridge 的
+// 「重启」在点击时只记录意图，will-quit 时消费并登记 relaunch；确认被取消则意图
+// 过期失效。本文件使用模拟时钟覆盖全部路径。
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
 import { createRestartIntent, RESTART_INTENT_WINDOW_MS } from "../bridge/restart-intent.js";
 
-/** 手推假钟：setTimeout 只登记不触发，advance 按到期时点排序依次触发。 */
+/** 模拟时钟：setTimeout 只登记不触发，advance 按到期时点排序依次触发。 */
 function fakeClock() {
   const jobs = [];
   let now = 0;
@@ -120,7 +120,7 @@ test("⑥ windowMs 非法回退缺省；RESTART_INTENT_WINDOW_MS 钉 15s", () =>
 });
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// 2026-12-17 核心缺陷 C1：用户点「重启」但取消官方确认后，意图在窗口内仍残留；
+// 用户点「重启」但取消官方确认后，意图在有效期内仍残留；
 // 此时点官方「退出」会被 will-quit 的 consume() 变成重启。disarm() 提供同步取消口。
 // ═══════════════════════════════════════════════════════════════════════════════
 

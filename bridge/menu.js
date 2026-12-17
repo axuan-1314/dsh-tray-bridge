@@ -6,11 +6,10 @@
 // bridge 只负责把结果换成 MenuItem 并 menu.insert()。拆出来是为了能在 node --test
 // 里直接测（Electron 主进程模块无法在测试进程 import）。
 //
-// 识别口径（2026-11-15 复查 B1 改锚）：官方模板项没有 id/role 可依赖（rc.3
-// main.js 19956 起，只有 label+click），旧锚点枚举中英四条文案——官方 8 语言里
-// 其余 6 种静默失配、改一个字也炸。现锚 = **品牌串 + 结构**：官方 8 语言的
-// 打开/退出文案全部含 "DeepSeek Harness"，模板恒为首项=打开、末项=退出。
-// 当前验证版本：DSH Desktop 0.2.2-rc.3（main.js 12911-14251 八语言文案表逐行核对）。
+// 识别规则：官方模板项没有 id/role 可依赖（仅有 label+click），因此按
+// 「品牌串 + 结构」识别：官方多语言托盘文案中的打开/退出项都包含
+// "DeepSeek Harness"，模板固定为首项=打开、末项=退出。
+// 已验证版本：DSH Desktop 0.2.2-rc.3。
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /** MenuItem.id 前缀：既用于幂等判定（已插入就跳过），也方便人工排查。 */
@@ -19,7 +18,7 @@ export const TRAY_MENU_ID_PREFIX = "dsh-tray-bridge:";
 /** 品牌串：官方 8 语言的托盘打开/退出文案全部含它——锚点只认品牌+结构。 */
 export const SHELL_BRAND = "DeepSeek Harness";
 
-/** 官方托盘文案表（rc.3 main.js 逐行核对）：labelsFor 用「打开」文案反查界面
+/** 官方托盘文案表：labelsFor 用「打开」文案反查界面
  *  语言——官方语言可能来自用户在应用内选择（缓存 locale），比 app.getLocale
  *  （系统语言）更权威，所以从菜单文案本身取。 */
 const OFFICIAL_LABELS = Object.freeze({
@@ -33,7 +32,7 @@ const OFFICIAL_LABELS = Object.freeze({
   pt: Object.freeze({ open: "Abra DeepSeek Harness", quit: "Sair de DeepSeek Harness" }),
 });
 
-/** 三项增量菜单文案（手译表，官方没有对应键；顺序固定为：新建会话/浏览器 GUI/重启）。 */
+/** 三项增量菜单文案（按官方托盘语言映射；顺序固定为：新建会话 / 在浏览器打开 GUI / 重启）。 */
 const ITEM_LABELS = Object.freeze({
   zh: Object.freeze({ newSession: "新建会话", openBrowser: "在浏览器打开 GUI", restart: "重启 DeepSeek Harness" }),
   en: Object.freeze({ newSession: "New Session", openBrowser: "Open GUI in Browser", restart: "Restart DeepSeek Harness" }),
@@ -107,7 +106,7 @@ export function planTrayDecoration(items) {
 const QUIT_WRAP_MARKER = "__dshTrayBridgeQuitWrap";
 
 /**
- * 包装官方菜单末项（模板恒为「退出」）的 click（2026-12-17 C1）：
+ * 包装官方菜单末项（模板恒为「退出」）的 click：
  * 点击时先同步调用 beforeQuit()（异常吞掉，绝不阻断退出），再以原 this / 参数调用
  * 原 click 并原样返回其结果；原本没有 click 则调用 beforeQuit 后返回 undefined。
  *

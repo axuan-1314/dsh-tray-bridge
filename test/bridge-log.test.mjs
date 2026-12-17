@@ -1,9 +1,9 @@
 // test/bridge-log.test.mjs —— 壳内落盘日志护航（bridge/bridge-log.js）。
 //
-// 背景（2026-11-15 复查 A3 坐实）：官方壳主进程无任何 console 落盘机制，桥的
-// console.* 在生产等于不可见。本模块把日志写进 ~/.dsh/tray-bridge/bridge.log（64KB 上限，
-// 超限超出上限时保留尾部），约束 = 日志写入失败不影响宿主。这里用临时目录 + 小上限把四条路径校验：
-// 格式/镜像开关/轮转对齐/I/O 失败静默。
+// 官方壳主进程无 console 落盘机制，桥的 console.* 在生产环境不可见。本模块将
+// 日志写入 ~/.dsh/tray-bridge/bridge.log（64KB 上限，超限保留尾部），且日志写入
+// 失败不得影响宿主。这里使用临时目录与小上限覆盖四条路径：格式、镜像开关、
+// 轮转对齐、I/O 失败静默。
 
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -53,7 +53,7 @@ test("③ 空串 error 与缺失同视（runtime.js safeLog 传 \"\" 的形状�
   assert.match(text, /^\[.+\] \[error\] .+ failed\n$/m, "行尾不挂 \" :: \"");
 });
 
-test("④ 超出上限时保留尾部：≤上限、含截断标记、保最新、行对齐无半行", async (t) => {
+test("④ 超限截断前半保留尾部：≤上限、含截断标记、保留最新、行对齐无半行", async (t) => {
   const dir = await tempDir(t);
   const file = join(dir, BRIDGE_LOG_FILE);
   const log = createBridgeLog({ file, maxBytes: 600, mirrorConsole: false });
@@ -71,7 +71,7 @@ test("④ 超出上限时保留尾部：≤上限、含截断标记、保最新�
   }
 });
 
-test("⑤ I/O 失败静默（日志写入失败不影响宿主）：目录位置是文件、路径非法都不抛", async (t) => {
+test("⑤ I/O 失败静默（日志失败不影响宿主）：目录位置是文件、路径非法均不抛", async (t) => {
   const dir = await tempDir(t);
   const blocker = join(dir, "blocker");
   await writeFile(blocker, "x");

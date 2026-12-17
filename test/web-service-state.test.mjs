@@ -276,7 +276,7 @@ test("⑨ waitForExistingWebServiceEntry：非 unreachable 立即返回；宽限
   assert.equal(calls, 1);
   assert.equal(sleeps, 0, "非 unreachable 不等待");
 
-  // 宽限内：unreachable ×2 后 live（假钟 + 假 sleep，不真实等待）
+  // 宽限内：unreachable ×2 后 live（模拟时钟与 sleep，不实际等待）
   let tick = 0;
   const scripted = [{ status: "unreachable", state }, { status: "unreachable", state }, liveEntry];
   calls = 0;

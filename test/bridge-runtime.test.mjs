@@ -6,7 +6,7 @@
 //   ② 每个 BrowserWindow 的 webContents 都关掉 backgroundThrottling——否则最小化/
 //      遮挡时 Chromium 降频定时器，client 的 1s 轮询与系统通知会迟到。
 //
-// 失败隔离：electron 缺 API / 抛错只记日志，不影响宿主（bridge 是锦上添花型模块）。
+// 失败隔离：electron 缺少 API 或抛错时仅记录日志，不影响宿主运行。
 
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 const repoCheckScript = fileURLToPath(new URL("../scripts/check.mjs", import.meta.url));
 
-test("check.mjs：跳过 docs/examples 与 .cache，只校验有效源码与 JSON", (t) => {
+test("check.mjs：跳过 node_modules 与 .git，只校验仓库内源码与 JSON", (t) => {
   const fixture = mkdtempSync(join(tmpdir(), "dtb-check-"));
   t.after(() => rmSync(fixture, { recursive: true, force: true }));
 
@@ -22,11 +22,10 @@ test("check.mjs：跳过 docs/examples 与 .cache，只校验有效源码与 JSO
   writeFileSync(join(fixture, "lib", "a.js"), "export const a = 1;\n", "utf8");
   writeFileSync(join(fixture, "lib", "b.json"), '{"ok":true}\n', "utf8");
 
-  // 本地忽略目录：非法 JSON 与语法错误都不能影响校验结果。
-  mkdirSync(join(fixture, "docs", "examples"), { recursive: true });
-  writeFileSync(join(fixture, "docs", "examples", "bad.json"), "{not json", "utf8");
-  mkdirSync(join(fixture, ".cache"), { recursive: true });
-  writeFileSync(join(fixture, ".cache", "bad.js"), "function ( {", "utf8");
+  // 依赖目录不参与校验：非法 JSON 与语法错误都不能影响校验结果。
+  mkdirSync(join(fixture, "node_modules"), { recursive: true });
+  writeFileSync(join(fixture, "node_modules", "bad.json"), "{not json", "utf8");
+  writeFileSync(join(fixture, "node_modules", "bad.js"), "function ( {", "utf8");
 
   const pass = spawnSync(process.execPath, [fixtureScript], { encoding: "utf8", timeout: 8000 });
   assert.equal(pass.status, 0, pass.stderr || pass.stdout);

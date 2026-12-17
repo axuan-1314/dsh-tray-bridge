@@ -1,7 +1,14 @@
 # 通用网页版插件兼容方案（web-profile-compat）
 
-> 可选模块：`lib/web-profile-compat/` + CLI `scripts/web-profile-compat.mjs`。
-> 托盘桥核心（`bridge/*.js`、3 个托盘动作、按需网页版、更新握手停服）不依赖本模块；本模块也不修改第三方插件、不修改用户 `cordis.patch.yml`、不修改桌面 profile。
+## 概述
+
+本模块为托盘桥的可选模块（`lib/web-profile-compat/` + CLI `scripts/web-profile-compat.mjs`），用于将桌面 profile 中启用的 DSH bundle 按统一规则、插件元数据与用户策略带入网页版 profile（`profiles/web`）。
+
+- 提供 `plan`、`status`、`apply`、`recover` 四个命令；`plan` 与 `status` 只读。
+- `apply` 使用单槽事务保存配置快照，并通过临时端口启动真实 web 宿主进行探测；明确加载失败的插件被隔离，基础设施或未归因失败则回滚且不隔离。
+- `recover` 用于从失败或意外中断的 `apply` 中恢复。
+
+本模块不依赖托盘桥核心（`bridge/*.js`、三个托盘操作、按需网页版、更新握手停服），也不修改第三方插件、用户 `cordis.patch.yml` 或桌面 profile。
 
 ## 定位
 
@@ -28,7 +35,7 @@ node scripts/web-profile-compat.mjs status --json
 # 应用（写配置 → 官方 `dsh plugin --profile web install` → 临时端口真实宿主探测）
 node scripts/web-profile-compat.mjs apply
 
-# 若网页版服务正在运行：默认拒绝；显式 --stop-service 只停 web 服务（不碰桌面端）
+# 若网页版服务正在运行：默认拒绝；显式 --stop-service 只停止网页版服务（不影响桌面版）
 node scripts/web-profile-compat.mjs apply --stop-service
 
 # 上次 apply 失败/崩溃留下事务快照后恢复（恢复快照 → 官方 install 对齐 node_modules）
@@ -145,13 +152,13 @@ node scripts/web-profile-compat.mjs recover
 
 1. **取锁**：`lock.json`（属主 token + pid）；活跃锁 → `lock-busy`；陈旧锁原子回收。
 2. **残留事务检查**：`transaction/` 存在（ready 或不完整）→ 拒绝 `needs-recover`，提示先 `recover`。
-3. **网页版服务检查**：`tray-bridge/web-service.json` 或 `web-service-supervisor.json` 中 pid 存活**且命令行身份校验通过**（复用更新握手的 `processCommandMatches`：supervisor 含 `supervisor.mjs`、宿主含 `--profile web`）才视为运行中 → 默认拒绝 `web-service-running`（HTTP 409）。PID 存活但身份不匹配（PID 被复用）按陈旧状态忽略，不判运行中也不杀；身份查询不可用（`null`）时保守按运行中处理。带 `--stop-service`（CLI 与 host 路由 body `{stopService:true}` 支持；客户端 UI 未提供该选项，需 CLI 或先手动停服）时只对身份校验通过的 web 服务 pid 执行 `taskkill /T /F` 并清理对应状态文件，**不碰桌面端进程**；身份不匹配 → 不杀、仅清理陈旧文件；身份不可校验 → 拒绝 `stop-service-failed` 且不清理状态文件。
+3. **网页版服务检查**：`tray-bridge/web-service.json` 或 `web-service-supervisor.json` 中 pid 存活**且命令行身份校验通过**（复用更新握手的 `processCommandMatches`：supervisor 含 `supervisor.mjs`、宿主含 `--profile web`）才视为运行中 → 默认拒绝 `web-service-running`（HTTP 409）。PID 存活但身份不匹配（PID 被复用）按陈旧状态忽略，不视为运行中，也不终止进程；身份查询不可用（`null`）时保守按运行中处理。带 `--stop-service`（CLI 与 host 路由 body `{stopService:true}` 支持；客户端 UI 未提供该选项，需 CLI 或先手动停服）时只对身份校验通过的 web 服务 pid 执行 `taskkill /T /F` 并清理对应状态文件，**不影响桌面版进程**；身份不匹配 → 不终止进程、仅清理陈旧文件；身份不可校验 → 拒绝 `stop-service-failed` 且不清理状态文件。
 4. **单槽事务快照**：建 `transaction/` → 复制 web `package.json`、`pnpm-lock.yaml`、`state.json`、overlay 两个文件（记录原本是否存在）→ 最后原子写 `tx.json`。没有 `tx.json` 的残留目录视为未完成（当时尚未改配置），`recover` 直接丢弃。
 5. **写配置**：生成/清理 overlay 文件 → 原子写 web `package.json`（保留其他字段；缺失时创建 `{ name: "dsh-profile-<webProfile>", private: true }` 风格的清单）。
 6. **官方 install**：`dsh plugin --profile <webProfile> install`。`plugin` 类命令优先使用官方桌面 CLI shim `@deepseek-ai/dsh-desktop-host/lib/cli.js`（packed 为 `resources/app.asar/...`，unpacked 为 `resources/app/...`，与 `resources/runtime/cli/bin/dsh.cmd` 同源）——它通过 `runCli({ packageManager })` 使用 DSH 安装自带的 pnpm，普通用户机不需要 PATH 上有 pnpm；仅当桌面 CLI shim 缺失时回退 `@deepseek-ai/dsh/lib/bin.js`（该路径要求 PATH 上有 pnpm）。有桌面端 exe 时用 `<exe> --expose-internals <cli> plugin ...` + `ELECTRON_RUN_AS_NODE=1` + `DSH_HOME`（兼容 packed `app.asar`）；否则仅 unpacked 布局回退 `process.execPath`。install 输出有超时（默认 180s；超时后杀进程树并兜底强制结束等待），失败 → 回滚。
 7. **启动探测**（apply 才探测，plan 只读）：
    - 取临时随机 loopback 端口，启动真实 web 宿主（同 exe/cli，`--profile web --no-open --host 127.0.0.1 --port <p>`，附加 `DSH_TELEMETRY_DISABLED=1` 减少副作用）；
-   - 轮询 loopback HTTP 就绪（任何响应）或进程退出/超时（默认 70s，与既有网页版就绪等待一致）；就绪判定后若发现临时宿主自身已以非零码退出（例如端口被别的进程占用导致 `EADDRINUSE`，HTTP 探活碰到别的进程），按基础设施失败处理（`ready` 不参与 `ok`）；采集 stdout+stderr 上限 256 KiB；
+   - 轮询 loopback HTTP 就绪（任何响应）或进程退出/超时（默认 70s，与既有网页版就绪等待一致）；就绪判定后若发现临时宿主自身已以非零码退出（例如端口被其他进程占用导致 `EADDRINUSE`，HTTP 探活命中其他进程），按基础设施失败处理（`ready` 不参与 `ok`）；采集 stdout+stderr 上限 256 KiB；
    - 只解析明确点名的失败包：`dsh: skipping profile bundle "<pkg>" ...` 与 `dsh: cannot resolve profile bundle "<pkg>" ...`；
    - 探测前后快照并恢复 `<DSH_HOME>/tray-bridge/web-service.json`（真实宿主可能写它，避免覆盖正在运行服务的状态）；
    - 结束（无论成败）终止临时宿主进程树；
@@ -214,4 +221,4 @@ node scripts/web-profile-compat.mjs <plan|status|apply|recover> [选项]
 - 模块：`lib/web-profile-compat/`（constants / semver / policy / builtin.json / overlay / planner / fsutil / transaction / state / asar / snapshot / probe / runtime / engine / index）。
 - CLI：`scripts/web-profile-compat.mjs`；UI：`client.js` 的 `WebCompatSection`；host 路由：`lib/index.js`。
 - 测试：`test/web-profile-*.test.mjs` 覆盖规则、规划器、事务/锁、asar/snapshot、probe 解析、runtime（注入 spawn/http）、engine 集成（临时 `DSH_HOME` fixture）、CLI；UI 组件用例在 `test/client.test.mjs`，host 路由用例在 `test/host.test.mjs`。
-- `npm test`（先 `scripts/check.mjs` 语法/JSON 自检）应保持全绿且无 `[dsh-tray-bridge]` 警告输出。
+- `npm test`（先运行 `scripts/check.mjs` 进行语法与 JSON 自检）应全部通过，且无 `[dsh-tray-bridge]` 警告输出。

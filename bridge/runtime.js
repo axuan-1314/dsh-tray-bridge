@@ -26,7 +26,7 @@ function safeLog(logger, message, error) {
     const sink = logger !== null && typeof logger === "object" ? logger.error : null;
     if (typeof sink === "function") sink.call(logger, message, error === void 0 ? "" : error);
   } catch {
-    /* 日志写入失败不影响宿主 */
+    /* 日志失败不影响宿主 */
   }
 }
 

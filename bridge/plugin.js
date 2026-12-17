@@ -481,7 +481,7 @@ function decorateTrayMenu(menu) {
       }),
     );
   });
-  // C1：插入后末项仍是官方「退出」。在官方退出 click 前同步 disarm 残留的重启意图，
+  // 插入后末项仍为官方「退出」项。在官方退出 click 前同步 disarm 残留的重启意图，
   // 否则取消重启后 15s 窗口内点「退出」会经 will-quit 变成重启。包装失败不影响已插三项。
   try {
     const wrapped = wrapOfficialQuitClick(menu.items, () => {

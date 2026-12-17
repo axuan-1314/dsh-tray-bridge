@@ -1,12 +1,12 @@
 # dsh-tray-bridge 设计
 
-> 版本：0.3.6 · 目标：DSH Desktop 0.3.0（Windows）
+> 适用版本：0.3.6 · 目标宿主：DSH Desktop `>=0.3.0-0 <0.4.0`（Windows）
 
 ## 1. 解决什么问题
 
 DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进程里，拿不到 `electron.Tray`。本插件给官方托盘增加三项（新建会话 / 在浏览器打开 GUI / 重启 DeepSeek Harness），并负责把「壳内桥」安装进 DSH 安装目录、在 DSH 更新覆盖后提示重新启用。
 
-入口统一在 **插件 → 托盘桥** 详情页（0.3.2 起桌面端不再注册设置页）。网页版 profile 的设置里保留一个「托盘桥」页，只用于查看和退出按需网页版服务。
+入口统一在 **插件 → 托盘桥** 详情页。网页版 profile 的设置中保留「托盘桥」页面，仅用于查看和停止按需网页版服务。
 
 ## 2. 组件与职责
 
@@ -15,7 +15,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | `lib/index.js` | DSH host 子进程 | 按 `profileContext.name` 分流 desktop / web；注册路由、生成 `/state`、编排启用 |
 | `lib/tray-bridge.js` | host | 写 `shell-bridge.json`（token/origin/guiUrl/hostPid）；指令队列（`new-session`）与 `/tray/action` 校验 |
 | `lib/installer.js` + `lib/install-lib.js` | host / helper | 解包 asar、补 `main.js` 与 CLI、复制桥模块、检查安装状态、失败回滚 |
-| `lib/helper.js` | 脱离进程树的独立进程 | 等旧 DSH 退出 → 安装 → 重新拉起 DSH → 等心跳写账本 |
+| `lib/helper.js` | 脱离进程树的独立进程 | 等旧 DSH 退出 → 安装 → 重新启动 DSH → 等待心跳并写 journal |
 | `lib/journal.js` | host / helper | `<DSH_HOME>/tray-bridge/` 路径、原子 JSON 读写、PID 判活 |
 | `lib/host-util.js` | host | 路由守卫、logger、活跃任务计数、webserver origin/entry-url 收集 |
 | `lib/web-service-host.js` | web profile 宿主 | 写 `web-service.json`、web `/state`、`/web/shutdown`、停服请求轮询、可选闲时退出 |
@@ -26,7 +26,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | `lib/web-profile-compat/*` | host（懒加载）/ CLI | 通用网页版插件兼容（可选模块）：规则/规划/overlay/单槽事务/真实宿主探测/恢复；不改 `bridge/` 核心 |
 | `scripts/web-profile-compat.mjs` | CLI | 网页版插件兼容 `plan/status/apply/recover`（JSON/文本输出） |
 
-**复制边界**：`bridge/` 下的 10 个模块会被整体复制到 `<DSH安装目录>/resources/app/lib/dsh-tray-bridge/`，由 `lib/install-lib.js` 的 `BRIDGE_MODULE_FILES` 清单管理（测试校验与目录一致）。它们不能 import `lib/`；常量重复（如 `SHELL_STATE_FILE`）由测试校验同值。新增/改名桥模块会改变安装副本，用户需重新启用。安装器还会在同一目录写入 `installed.json`（`{version,pluginVersion,installedAt}`）记录安装时的插件版本；它只是元数据，不参与漂移判定（漂移仍按 10 个模块逐字节比对）。
+**复制边界**：`bridge/` 下的 10 个模块会被整体复制到 `<DSH安装目录>/resources/app/lib/dsh-tray-bridge/`，由 `lib/install-lib.js` 的 `BRIDGE_MODULE_FILES` 清单管理（测试校验与目录一致）。它们不能 import `lib/`；常量重复（如 `SHELL_STATE_FILE`）由测试固定校验同值。新增/改名桥模块会改变安装副本，用户需重新启用。安装器还会在同一目录写入 `installed.json`（`{version,pluginVersion,installedAt}`）记录安装时的插件版本；它只是元数据，不参与漂移判定（漂移仍按 10 个模块逐字节比对）。
 
 ## 3. 关键流程
 
@@ -46,11 +46,11 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 - `main.js` 严格匹配：marker 在但片段不是逐字匹配（`removeBridgeSnippet` 失败）时 `insertBridgeSnippet` 返回 error，`installBridge` 在写任何备份前直接拒绝，不猜测重写。
 - 安装任一步失败都回滚：恢复 `main.js`/CLI、恢复安装前的桥模块目录（替换前把旧目录改名为 `dsh-tray-bridge.before-dsh-tray-bridge`，失败时删本次新目录并改回）、把 `app.asar` 改回原名；成功后再清理备份目录。`removeBridge` 仅在备份存在、可读且不含 marker 时恢复备份，否则精确切掉当前片段。
 - `extractAsar` 加固：`readAsarHeader` 校验文件大小、`headerSize`（≥8、≤ `fileSize-8`、≤ 64 MiB）、`jsonLength`、两次 `readSync` 不短读与 JSON 根为对象，截断/损坏归档抛错回滚而不是零填充；条目路径经 `resolveSafeEntryPath` 拒绝空段、`.`/`..`、反斜杠、冒号/盘符与逃出目标目录的绝对路径（unpacked 源路径同样校验）。
-- `journal.phase`：`pending → killing → installing → launched → verified | failed | unverified`。host 只在相关 phase、账本更新时间 <30 分钟、且 helper 存活（或更新时间 <15s）时回报「正在启用…」；helper 每次安装重试刷新 `installingAt`，终态清空 `helperPid`。拉起 DSH 未返回有效 PID（非正整数）直接 failed；心跳等待传入 `isAlive(launchedPid)`，新进程提前退出时立刻结束等待并写 unverified（消息指明进程已退出），不再空等超时。
+- `journal.phase`：`pending → killing → installing → launched → verified | failed | unverified`。host 只在相关 phase、journal 更新时间 <30 分钟、且 helper 存活（或更新时间 <15s）时回报「正在启用…」；helper 每次安装重试刷新 `installingAt`，终态清空 `helperPid`。拉起 DSH 未返回有效 PID（非正整数）直接 failed；心跳等待传入 `isAlive(launchedPid)`，新进程提前退出时立刻结束等待并写 unverified（消息指明进程已退出），不再空等超时。
 
 ### 3.2 停用 / 重新启用（运行时门控）
 
-- 真值：`shell-bridge.json` 存在且 `hostPid` 活着。
+- 判定条件：`shell-bridge.json` 存在且 `hostPid` 存活。
 - 停用插件 → host effect 清理删除状态文件 → 壳内桥 750ms 轮询发现不活跃 → 把官方原件菜单设回（两项）。
 - 重新启用插件 → host 重新写状态文件 → 轮询用官方菜单模板重建副本并插入三项。
 - host 启动期有界重试：webServer/loader 就绪前立即尝试发布状态，之后每 500ms 重试、最多 30s，直到桥运行且已鉴权 `guiUrl` 写入；重试期间同类写盘失败告警只记首次，截止时汇总 warn 一次。
@@ -81,7 +81,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 
 ### 3.5 更新握手
 
-`autoUpdater.quitAndInstall` 前同步调用 `requestGracefulStopSync()`：先用 `Win32_Process` 校验候选 PID 命令行（launcher 含 `supervisor.mjs`、宿主含 `--profile web`），不匹配视为 PID 复用并清理陈旧状态；查询不可用（三态 `null`）且没有已验证目标时保留状态文件、不发停服也不强杀。随后原子写入 stop 文件（tmp+rename）等 web 宿主优雅退出（宽限次数 `ceil(graceMs/pollMs)`，`graceMs=0` 不等待）；仍有残留才 `taskkill /PID /T /F`，按最终存活结果报告 `killedPids` / `remainingPids`，全部消失才清理状态文件。普通退出不碰网页版。
+`autoUpdater.quitAndInstall` 前同步调用 `requestGracefulStopSync()`：先用 `Win32_Process` 校验候选 PID 命令行（launcher 含 `supervisor.mjs`、宿主含 `--profile web`），不匹配视为 PID 复用并清理陈旧状态；查询不可用（三态 `null`）且没有已验证目标时保留状态文件、不发停服也不强杀。随后原子写入 stop 文件（tmp+rename）等 web 宿主优雅退出（宽限次数 `ceil(graceMs/pollMs)`，`graceMs=0` 不等待）；仍有残留才 `taskkill /PID /T /F`，按最终存活结果报告 `killedPids` / `remainingPids`，全部消失才清理状态文件。普通退出不影响网页版。
 - 网页版探活统一用 `bridge/web-service-state.js` 的 `probeHttpUrl`（`node:http`/`node:https`，收到响应头即成功），不受 WHATWG `fetch` 的 6000/10080 等禁用端口限制；托盘按需拉起用异步 PowerShell（`launchWebService`），不阻塞 Electron 主线程；`scripts/web-service.mjs` 的 `open` 用 `rundll32.exe url.dll,FileProtocolHandler` 传参，不经 `cmd.exe`。
 
 ### 3.6 网页版插件兼容（可选模块，`lib/web-profile-compat/`）
@@ -112,9 +112,9 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | 文件 | 读/写方 | 说明 |
 |---|---|---|
 | `shell-bridge.json` | host 写 / 桥读 | `{version,token,origin,guiUrl,hostPid,updatedAt}`（0600） |
-| `bridge.log` | 桥写 | 64 KiB 上限，超出上限时保留尾部；`bridge module imported` 心跳、`official tray menu extended with 3 items` 成功标记 |
+| `bridge.log` | 桥写 | 64 KiB 上限，超限截断前半并保留尾部；`bridge module imported` 心跳、`official tray menu extended with 3 items` 成功记录 |
 | `request.json` | host 写 / helper 读 | 启用请求：attemptId、installRoot、exePath、hostPid、mainPid、dshHome |
-| `journal.json` | helper 写 / host 读 | 账本：phase、attemptId、helperPid、launchedPid、message、时间戳 |
+| `journal.json` | helper 写 / host 读 | 启用状态记录：phase、attemptId、helperPid、launchedPid、message、时间戳 |
 | `web-service.json` | web 宿主写 / 桥读 | 按需网页版入口（含 token） |
 | `web-service-stop.json` | 桥写 / web 宿主消费 | 更新握手停服请求 `{force,requestedAt}` |
 | `web-service-config.json`、`web-service-launch.vbs` | CLI 写 / WMI 拉起 | 网页版配置与隐藏启动器 |
@@ -156,16 +156,16 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 
 - 安装器不改官方 `app.asar` 字节：先完整解包，再改名备份；失败时改名还原。
 - 重装先原子撤下 `main.js` 的 import 再动模块/CLI，最后才写回带 import 的 `main.js`；任何中途失败/中断都不会留下悬空 import。`main.js` 备份写前断言不含 marker，`removeBridge` 遇到缺失/被污染的备份改为精确切片段而不是恢复坏文件。
-- helper 的失败路径会写 `journal`（failed/unverified），并尽量拉起官方 DSH，不把用户留在关着的状态；拉起未返回有效 PID 直接 failed，心跳等待期间新进程退出则提前 unverified。
-- 账本写入失败只记日志，不影响启用结论，也不会重复拉起 DSH。
-- 壳内桥所有日志/清理/钩子都遵守“不影响宿主”：`bridge.log` 格式化与 I/O 失败被吞，日志对象提供 `log/warn/error`。
+- helper 的失败路径会写 `journal`（failed/unverified），并尽量重新拉起官方 DSH；拉起未返回有效 PID 直接 failed，心跳等待期间新进程退出则提前 unverified。
+- journal 写入失败只记录日志，不影响启用结论，也不会重复启动 DSH。
+- 壳内桥所有日志、清理与钩子均不得影响宿主运行：`bridge.log` 格式化与 I/O 失败静默忽略，日志对象提供 `log/warn/error`。
 - CLI 两处补丁若已是旧 `dsh-cds` / `dsh-builtin-browser` 的同语义补丁，直接沿用不叠改。
 - 旧 `dsh-cds` 的 `main.js` 片段在启用时被整段剥离；旧文件留着无害。
 
-## 8. 实现约束与注意事项
+## 8. 实现约束
 
 - **helper 的 Electron Node 模式带 ASAR 补丁**：spawn helper 必须设 `ELECTRON_RUN_AS_NODE=1` + `ELECTRON_NO_ASAR=1`，否则读 `app.asar` 报 ENOENT；重新拉起 DSH 时两个变量都要剥掉。
-- **asar header 兼容与校验**：0.3.0-rc.2 的 `offset` 是数字字符串，`extractAsar` 用 `Number(offset)` 校验；0.3.6 起 `readAsarHeader` 先校验文件大小、`headerSize`（≤ `min(fileSize-8, 64 MiB)`）、`jsonLength` 与两次短读，条目路径拒绝 `..`/反斜杠/冒号/绝对路径。
+- **asar header 兼容与校验**：`offset` 可能为数字字符串，`extractAsar` 使用 `Number(offset)` 校验；`readAsarHeader` 先校验文件大小、`headerSize`（≤ `min(fileSize-8, 64 MiB)`）、`jsonLength` 与两次读取长度，条目路径拒绝 `..`/反斜杠/冒号/绝对路径。
 - **WMI 启动**：DSH 工具命令在 `KILL_ON_JOB_CLOSE` Job 里，普通 spawn 的后代会被连带杀死；启动 launcher 必须经 `Invoke-CimMethod Win32_Process.Create` 创建 wscript。
 - **VBS 启动器编码**：`web-service-launch.vbs` 必须写 UTF-16 LE + BOM（WSH 不识别无 BOM 的 UTF-8，中文用户名/目录会乱码静默失败）。
 - **HTTP 请求体**：tray/action 限 4KB；超限断读必须回 `connection: close`，否则脏字节污染 keep-alive。
@@ -177,6 +177,6 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 - 仅识别本插件逐字片段：`main.js` 带 marker 但片段被改动/损坏时判 `outdated` 并拒绝自动重装，需人工检查或恢复官方 `main.js`。
 - 只支持 Windows 桌面端。
 - `removeBridge()` 已实现并有单测，但尚未接界面（目前只能停用或手动重装恢复 packed 布局）。
-- 停服兜底按 pid `taskkill`：0.3.5 起 kill 前已用 `Win32_Process` 校验命令行身份，PID 被复用时不会误杀；查询不可用（`null`）时保留状态文件且不发停服/不强杀，需人工或下次握手处理。
+- 停服兜底按 pid `taskkill`：执行前通过 `Win32_Process` 校验命令行身份，PID 被复用时不会误杀；查询不可用（`null`）时保留状态文件且不发停服/不强杀，需人工或下次握手处理。
 - web profile 默认不含桌面端其它插件/MCP；两个宿主同写一个 `DSH_HOME`，没有官方多实例锁（设计上互斥）。
 - 网页版插件兼容（可选模块）：探测只验证 web 宿主能以 trial 配置启动就绪且日志未点名 bundle 级加载失败，不是完整功能兼容测试；不自动继承 desktop 版本豁免；overlay 可被用户 `cordis.patch.yml` 覆盖；不修改第三方插件与用户 patch；只处理主 `web` profile 名；单槽事务成功即删、不保留历史备份。

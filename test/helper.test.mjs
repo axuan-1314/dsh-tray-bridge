@@ -116,7 +116,7 @@ test("runHelper 成功路径：kill → install → launch → 心跳 → journa
   assert.equal(journal.helperPid, null);
 });
 
-test("runHelper 安装失败：写 failed 账本，仍拉起 DSH（不把用户留在关着的窗口）", async (t) => {
+test("runHelper 安装失败：写 failed 状态记录，仍启动 DSH（不把用户留在关闭的窗口）", async (t) => {
   const dshHome = tmp(t);
   const exe = join(dshHome, "DeepSeek Harness.exe");
   writeFileSync(exe, "fake exe");
@@ -388,7 +388,7 @@ test("runHelper 心跳超时但新进程仍在：保留原超时消息", async (
   assert.equal(journal.helperPid, null);
 });
 
-test("runHelper 安装重试：重试前刷新账本 installingAt（避免多次重试被陈旧上限误判）", async (t) => {
+test("runHelper 安装重试：重试前刷新状态记录 installingAt（避免多次重试被陈旧上限误判）", async (t) => {
   const dshHome = tmp(t);
   const exe = join(dshHome, "DeepSeek Harness.exe");
   writeFileSync(exe, "fake exe");
@@ -433,7 +433,7 @@ test("runHelper 安装重试：重试前刷新账本 installingAt（避免多次
   assert.equal(readJournal(dshHome).helperPid, null);
 });
 
-test("runHelper 账本目录不可写：safePatch 吞掉写盘失败，不误判失败也不重复拉起 DSH", async (t) => {
+test("runHelper 状态目录不可写：safePatch 忽略写盘失败，不误判失败也不重复启动 DSH", async (t) => {
   const dshHome = tmp(t);
   const exe = join(dshHome, "DeepSeek Harness.exe");
   writeFileSync(exe, "fake exe");

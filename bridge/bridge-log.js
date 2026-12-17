@@ -1,17 +1,12 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 // dsh-tray-bridge / bridge/bridge-log.js —— 壳内 bridge 的落盘日志（无 electron 依赖）
 //
-// 为什么存在（2026-11-15 复查 A3 坐实）：官方壳主进程没有任何 console 落盘机制
-// （rc.3 main.js 全文核实：无 console 重定向、无 electron-log；app.setAppLogsPath
-// 只设目录；RendererConsoleTail 只抓渲染进程 error 进 crash 报告；logs/ 目录只有
-// crash-*.log 与 update-cleanup.jsonl）。Windows GUI 进程无 stdout——桥的
-// console.* 在生产等于不可见，出问题只能靠「托盘菜单少三项」感知。
+// 官方壳主进程未将 console 输出写入日志文件，Windows GUI 进程也没有 stdout，
+// 桥运行期的事件因此无法直接查看。本模块把关键事件写入
+// <DSH_HOME>/tray-bridge/bridge.log（与 state.js 的 shell-bridge.json 同目录），
+// 同时镜像到 console（开发态可见）。单文件上限 64KB，超限时保留后半部分。
 //
-// 本模块把桥的关键事件写进 <DSH_HOME>/tray-bridge/bridge.log（与 state.js 的 shell-bridge.json
-// 同目录），同时镜像 console（开发态直跑可见；打包后镜像无副作用）。64KB 单文件
-// 上限，超出上限时保留尾部（日志是诊断面不是台账，丢旧保新）。
-//
-// 约束：日志写入失败不影响宿主——任何 I/O 失败静默吞（与 runtime.js 同纪律）。
+// 约束：所有日志 I/O 异常均静默忽略，日志写入失败不得影响宿主运行（与 runtime.js 一致）。
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -21,7 +16,7 @@ import { resolveHomeDir } from "./web-service-state.js";
 
 export const BRIDGE_LOG_FILE = "bridge.log";
 
-/** 单文件上限（字节）：超出上限时保留尾部。 */
+/** 单文件上限（字节）：超限时截断前半部分并保留尾部。 */
 export const BRIDGE_LOG_MAX_BYTES = 64 * 1024;
 
 /** 与 state.js 的 shellStatePath 同目录（<DSH_HOME>/tray-bridge/）。 */
@@ -37,7 +32,7 @@ function formatLine(stamp, level, message, error) {
   return `[${stamp}] [${level}] ${typeof message === "string" ? message : String(message)}${detail}\n`;
 }
 
-/** 超出上限时保留尾部：起点对齐到下一行首，避免劈开多字节字符或留半行残片。 */
+/** 截断前半部分并保留尾部：起点对齐到下一行行首，避免破坏多字节字符或留下半行。 */
 function rotateIfNeeded(file, maxBytes) {
   const stat = statSync(file);
   if (stat.size <= maxBytes) return;
@@ -52,7 +47,7 @@ function rotateIfNeeded(file, maxBytes) {
  * 造落盘日志。options 全可注入（node --test 用临时目录 + 小上限直测）：
  *   file           日志绝对路径（缺省 <DSH_HOME>/tray-bridge/bridge.log）
  *   maxBytes       上限（缺省 BRIDGE_LOG_MAX_BYTES；非法值回退缺省）
- *   mirrorConsole  镜像 console（缺省 true；测试关掉避免重复输出）
+ *   mirrorConsole  镜像 console（默认 true；测试中可关闭）
  * @returns {{log: Function, warn: Function, error: Function}} log/warn/error(message, error?)
  */
 export function createBridgeLog(options = {}) {
@@ -81,7 +76,7 @@ export function createBridgeLog(options = {}) {
       appendFileSync(file, line);
       rotateIfNeeded(file, maxBytes);
     } catch {
-      /* 日志写入失败不影响宿主：目录不可写/磁盘满/权限一律静默 */
+      /* 日志写入不得影响宿主：目录不可写、磁盘已满或权限不足时静默忽略 */
     }
   }
 

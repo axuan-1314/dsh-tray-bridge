@@ -9,7 +9,7 @@
 // 壳内 bridge 的「在浏览器打开 GUI」：入口有效（pid 活 + HTTP 探活）→ 直接打开；
 // 没有就按需拉起服务再打开；启动失败 → 回退桌面宿主 shell-bridge.json 的 guiUrl。
 // 更新握手用 web-service-stop.json 请求宿主优雅退出（见 web-service-control.js）。
-// 文件名与 service/、scripts/、lib/web-service-host.js 的读写方必须一致（测试校验）。
+// 文件名与 service/、scripts/、lib/web-service-host.js 的读写方必须一致（测试固定校验）。
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import { get as httpGet } from "node:http";
@@ -300,7 +300,7 @@ export async function waitForExistingWebServiceEntry(options = {}) {
  *   2. 见到过存活的 supervisor 后它退出/消失 → 再读一次入口，仍无则提前失败；
  *   3. 从未见到存活 supervisor 且超过 launcherTimeoutMs → 启动器未运行，提前失败；
  *   4. 整体超过 timeoutMs → timedOut=true。
- * 假钟（now/sleep）可注入；不抛异常。
+ * 模拟时钟（now/sleep）可注入；不抛异常。
  * @returns {Promise<{ state: object|null, error: string|null, timedOut: boolean }>}
  */
 export async function waitForWebServiceReady(options = {}) {

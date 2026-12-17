@@ -1,15 +1,13 @@
-// test/bridge-cookie-hygiene.test.mjs —— 启动期陈年内核认证 cookie 清理护航。
+// test/bridge-cookie-hygiene.test.mjs —— 启动期陈年内核认证 cookie 清理测试。
 //
-// 背景（2026-10-31 启动事故）：内核认证 cookie 名含端口、每次启动换名且 30 天
-// 不过期，Chromium 聚合后全量随握手请求发送；~71 条 ≈16KB 撞内核 Node 服务端
-// 16KB 请求头上限 → "desktop welcome: Web authentication failed"。
+// 认证 cookie 名包含随机端口，每次启动都会新增一条；Chromium 聚合后会在握手时
+// 发送全部历史 cookie，超过服务端请求头上限会导致认证失败。
 //
-// 校验的行为面：
-//   ① 纯函数只删「比最新一条早超过保留窗口」的 dsh-auth-*，新种 cookie（剩余
-//      有效期最长）天然免杀，窗口边界（恰好 24h）保留；
-//   ② 非 dsh-auth 前缀的 cookie 一律不碰（安全性质：别的 cookie 永不动）；
-//   ③ purgeStaleAuthCookies 注入假 session 逐条 remove，单条失败不中断、总失败
-//      返回 -1，不影响宿主。
+// 覆盖行为：
+//   ① 纯函数只删除比最新一条早超过保留窗口的 dsh-auth-*，窗口边界保留；
+//   ② 非 dsh-auth 前缀的 cookie 不做修改；
+//   ③ purgeStaleAuthCookies 注入假 session 逐条 remove，单条失败不中断、整体失败
+//      返回 -1，且不抛异常。
 //
 // 单位约定：expirationDate 是秒（Chromium cookie 约定）；本文件时间常量一律毫秒，
 // 只在 authCookie() 里除以 1000 落进快照。

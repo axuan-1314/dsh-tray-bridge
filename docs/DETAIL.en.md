@@ -1,40 +1,40 @@
-# Tray bridge
+# Tray Bridge
 
-Adds three items to the official DeepSeek Harness desktop tray menu — **New Session**, **Open GUI in Browser**, and **Restart DeepSeek Harness** — without adding a tray icon.
+Adds three actions to the DeepSeek Harness desktop tray menu: **New Session**, **Open in Browser**, and **Restart DeepSeek Harness**. No additional tray icon is added.
 
-## Getting started
+## How to use
 
-1. Open the **Plugins → Tray bridge** detail page.
-2. On first use or after a DSH update, click **Enable tray bridge and restart DSH** (or follow the prompt after turning the plugin switch on).
-3. DSH closes, installs the tray bridge, and reopens; the three items are then available in the tray menu.
+1. Open the **Plugins → Tray Bridge** page.
+2. On first use or after a DSH update, click **Enable Tray Bridge and restart DSH** (or turn on the plugin switch and follow the prompt).
+3. DSH closes, installs the in-shell bridge, and reopens; the three actions are then available in the tray context menu.
 
-If there is active work you will be asked to confirm first. It is normal for the plugin switch to stay on while the plugin page toggle is enabled; check the badge and detail section for the real state of the in-shell bridge. New Session aligns to the delivered cursor on its first poll, so a freshly queued request is not lost; if the main window is unavailable, a notice is shown and nothing is queued.
+If there is active work, you will be asked to confirm first. Keep the plugin switch enabled; check the badge and description on the plugin page for the actual installation state. New Session requests are not lost; if the main window cannot be opened, a notice is shown.
 
-## Open GUI in Browser
+## Open in Browser
 
-Opens the on-demand web GUI (`dsh --profile web`, `http://127.0.0.1:3080`) if it is already running; otherwise starts it once. It is not kept resident and does not start at login. The web GUI keeps running after the desktop app exits. If startup fails or times out (about 70 seconds at most), the desktop host entry is used instead.
+Opens the web version if it is already running (`http://127.0.0.1:3080`); otherwise starts it on demand. It does not stay resident and does not start with the system. The web version remains available after the desktop app exits. If startup fails or times out (about 70 seconds at most), the desktop entry is opened instead. Repeated clicks run the action only once.
 
-- If the existing web service process is alive but not responding to the probe yet, the bridge retries within a 3-second grace period and does not start a second instance; if it is still unreachable after the grace period, the desktop entry is used.
-- If the launcher does not appear within 15 seconds or exits early, the action fails fast and falls back to the desktop entry instead of waiting the full 70 seconds.
-- Double-clicking the tray item quickly runs the action only once.
-
-To stop the web service: use **Exit web service** on the Tray bridge page in the web GUI settings, or run `node scripts/web-service.mjs stop`.
+To stop the web version: open the Tray Bridge page in the web settings and click **Exit web service**, or run `node scripts/web-service.mjs stop`.
 
 ## Restart and quit
 
-If you cancel the official confirmation after clicking **Restart DeepSeek Harness**, a subsequent official **Quit** is a normal quit and will not restart the app: the tray's quit item cancels the pending restart intent first. Click **Restart DeepSeek Harness** again when you really want to restart.
+If you cancel a restart and then click the official Quit item, DSH quits normally without restarting. Click **Restart DeepSeek Harness** again when you want to restart.
 
 ## Disable
 
-Disabling the plugin in plugin management immediately restores the two official tray items; enabling it again restores the three items without restarting DSH. Disabling does not uninstall the bridge files already installed in the DSH installation directory.
+Disabling the plugin in plugin management restores the two official tray items. Enabling it again restores the three actions without restarting DSH. Disabling does not remove the installed in-shell bridge files.
 
 ## After an update
 
-A DSH update replaces the tray bridge with a fresh `app.asar`. The badge then shows "not enabled" and the bridge is not repaired automatically; open the detail page and click **Re-enable tray bridge and restart DSH** once.
+A DSH update overwrites the in-shell bridge in the installation directory. The plugin page then shows "not enabled" and does not repair itself; open the plugin page and click **Re-enable Tray Bridge and restart DSH** once.
 
-If the badge shows "needs re-enable", common causes are: the plugin was upgraded, the `main.js` bridge snippet has an unrecognized shape, bridge modules are missing or changed, or the two CLI patches were reverted or removed. A plugin upgrade, missing or changed bridge modules, or reverted/missing CLI patches can be fixed by clicking re-enable once; if the `main.js` bridge snippet has an unrecognized shape (for example DSH changed the `main.js` structure), re-enabling is refused and you need to restore the official `main.js` manually or update the plugin.
+If the page shows "needs re-enable", common causes are a plugin upgrade, missing or changed bridge files, or reverted DSH startup patches. Re-enabling once usually resolves the issue. If the `main.js` snippet is not recognized, restore the official file manually or wait for a plugin update.
 
-## Boundaries
+## Web plugin compatibility (optional)
 
-- This is still an in-shell bridge (unpack `app.asar` + static import in `main.js`), not an official tray API; changes to DSH anchors require an update.
-- Windows desktop only. See `README.md` and `docs/DESIGN.md` for details.
+The **Web plugin compatibility** section on the plugin page supports reviewing the plan, applying it to the web version, and recovering from a failed attempt. See `docs/WEB-PROFILE-COMPAT.md` for details.
+
+## Limitations
+
+- The in-shell bridge modifies the DSH installation directory and is not an official tray API. Changes to the DSH entry structure require a plugin update.
+- Windows desktop only. See `README.md` and `docs/DESIGN.md` for more information.

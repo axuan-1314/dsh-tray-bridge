@@ -1,24 +1,17 @@
 // ═══════════════════════════════════════════════════════════════════════════════
 // dsh-tray-bridge / bridge/cookie-hygiene.js —— 启动期陈年内核认证 cookie 清理
 //
-// 背景（2026-10-31 启动事故）：内核 web 认证 cookie 名 = COOKIE_PREFIX +
-// sha256(authority)，authority 是 Host 头（含端口），而内核每次启动随机换端口 →
-// 每次启动种一条新名的 dsh-auth-* cookie（30 天 Max-Age，HttpOnly）。Chromium
-// 按域名聚合，壳在 connectDesktopWelcome 握手时把历史 cookie 全量带上；
-// 攒到 ~71 条（≈16KB）就超过内核 Node 服务端 16KB 请求头上限 → 内核拒答 →
-// 官方壳抛 "desktop welcome: Web authentication failed"。且每次失败启动还会再
-// 种一条，越攒越快；官方 rc.5 无任何自愈机制。
+// 内核 web 认证 cookie 名由 COOKIE_PREFIX + sha256(authority) 组成，authority 含
+// 端口，而内核每次启动使用随机端口，因此每次启动都会新增一条 dsh-auth-* cookie
+// （30 天 Max-Age，HttpOnly）。Chromium 按域名聚合，壳在 connectDesktopWelcome
+// 握手时会携带全部历史 cookie；累计约 71 条（约 16KB）会超过内核 Node 服务端
+// 16KB 请求头上限，导致认证失败，且每次失败启动仍会继续新增 cookie。
 //
-// 清理规则（与内核 max-age 取值无关、永不误删本轮新种的 cookie）：
-//   只看 dsh-auth-* 前缀；以其中「剩余有效期最长」的一条为基准，删除比基准早
-//   超过保留窗口（默认 24h）的其它条目。刚 mint 的 cookie 剩余有效期必然并列
-//   最长（同一 max-age），天然免杀——即使 whenReady 晚于内核 mint（正常运行不
-//   可能，防御性兜底），最坏也只是少删一轮。基准自校准，内核将来改 max-age
-//   也不受影响。
+// 清理规则：仅处理 dsh-auth-* 前缀；以剩余有效期最长的一条为基准，删除比基准早
+// 超过保留窗口（默认 24h）的条目。本轮新写入的 cookie 剩余有效期最长，不会被删除。
 //
-// 本模块不 import electron：session 由调用方注入（与 runtime.js 同套路），
-// node --test 用替身直接覆盖。上层用动态 import 加载：本文件缺失/失败只记日志，
-// 不影响宿主。
+// 本模块不 import electron：session 由调用方注入，测试直接覆盖。
+// 上层动态 import 加载；本文件缺失或执行失败只记录日志，不得影响宿主。
 // ═══════════════════════════════════════════════════════════════════════════════
 
 /** 内核认证 cookie 名前缀（与 dsh-client-connection 的 COOKIE_PREFIX 一致）。 */
@@ -33,7 +26,7 @@ function expiresMs(cookie) {
 }
 
 /**
- * 计算要删除的陈年 dsh-auth cookie。纯函数，不碰任何 I/O。
+ * 计算要删除的陈年 dsh-auth cookie。纯函数，不执行任何 I/O 操作。
  *
  * 缺 expirationDate 的条目按 0 处理（内核认证 cookie 恒带 Max-Age，此分支只为
  * 防御未知形态；被删也无害——会话级 cookie 本来就不跨重启）。
@@ -74,13 +67,13 @@ function safeLog(logger, level, ...args) {
     const sink = typeof logger?.[level] === "function" ? logger[level] : null;
     if (sink !== null) sink.apply(logger, args);
   } catch {
-    /* 日志写入失败不影响宿主 */
+    /* 日志失败不影响宿主 */
   }
 }
 
 /**
  * 启动期清理入口。session 是 Electron 的 session 模块对象（或等价替身）。
- * 任何失败只记日志，不影响宿主。
+ * 任何失败仅记录日志，不得影响宿主运行。
  *
  * @param {{cookies?: {get?: Function, remove?: Function}}|null} session
  * @param {{log?: Function, error?: Function}} [logger]

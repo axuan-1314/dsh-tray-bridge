@@ -516,7 +516,7 @@ test("apply：origin 非空但存储不可写 → 写入失败 warn 仅首次与
   assert.equal(existsSync(statePath), false);
 });
 
-test("apply：origin 始终为空 → 到 retryTimeoutMs 截止后停止重试并只告警不重复输出", async (t) => {
+test("apply：origin 始终为空 → 到 retryTimeoutMs 截止后停止重试并只告警一次", async (t) => {
   const dshHome = tmp(t);
   const installRoot = makeInstallRoot(t);
   const fake = makeCtx({ origin: "" });
@@ -684,7 +684,7 @@ test("enable：unrecognized / pending 错误响应 ok:false（不被 before.ok �
   assert.equal(pending.json.reason, "pending");
 });
 
-test("buildStatus：陈旧 pending 账本遇到存活 helperPid 也判 failed", (t) => {
+test("buildStatus：陈旧 pending 状态记录遇到存活 helperPid 也判 failed", (t) => {
   const dshHome = tmp(t);
   const root = tmp(t);
   writeFileSync(join(root, "DeepSeek Harness.exe"), "exe");

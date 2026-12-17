@@ -7,7 +7,7 @@
 //
 // 这里只做「读到的文本是否可信」的纯校验：壳内 bridge 在点击菜单时读一次，
 // 任何字段不合格都按「插件未就绪」处理（弹一次明确告警，不执行半截动作）。
-// 文件名与 host 侧常量必须一致（测试校验）。
+// 文件名与 host 侧常量必须一致（测试固定校验）。
 // ═══════════════════════════════════════════════════════════════════════════════
 
 import { join } from "node:path";
@@ -45,7 +45,7 @@ function isLoopbackOrigin(value) {
 
 /**
  * 解析并校验状态文件文本。返回 null 表示不可用（坏 JSON/缺字段/origin 不是回环/
- * hostPid 非法）。不抛异常——菜单点击路径永远不该因为一个坏文件导致崩溃。
+ * hostPid 非法）。不抛异常：菜单点击路径不得因单个损坏文件影响宿主。
  */
 export function parseShellState(text) {
   if (typeof text !== "string" || text.length === 0) return null;

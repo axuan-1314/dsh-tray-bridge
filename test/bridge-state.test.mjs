@@ -2,7 +2,7 @@
 //
 // 状态文件是 host 与壳内 bridge 之间唯一的运行期握手：host 写、壳内 bridge 点菜单
 // 时读。两边的文件名常量分别住在插件包（lib/tray-bridge.js）与安装目录
-// （bridge/state.js），不能互相 import，故本文件校验「两边必须一致」。
+// （bridge/state.js），不能互相 import，故本文件固定校验「两边必须一致」。
 
 import test from "node:test";
 import assert from "node:assert/strict";

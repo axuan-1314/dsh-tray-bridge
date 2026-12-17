@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "托盘桥",
-    "description": "给 DeepSeek Harness 官方系统托盘的右键菜单加三项：新建会话、在浏览器打开 GUI、重启 DeepSeek Harness（不新增托盘图标）。在「插件 → 托盘桥」详情页一键启用/重新启用壳内桥；DSH 更新覆盖后再点一次即可恢复。",
+    "description": "为 DeepSeek Harness 桌面版的系统托盘菜单增加「新建会话」「在浏览器打开 GUI」「重启 DeepSeek Harness」三项操作（不新增托盘图标）。在「插件 → 托盘桥」详情页一键启用；DSH 更新后重新启用一次即可。",
     "detail": "docs/DETAIL.md"
   }
 }
