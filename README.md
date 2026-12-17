@@ -11,7 +11,7 @@
 退出 DeepSeek Harness
 ```
 
-- 当前版本：0.3.6（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
+- 当前版本：0.3.7（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
 - 适配环境：Windows 10/11 x64；DSH Desktop `>=0.3.0-0 <0.4.0`
 - 发布包：[GitHub Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest)
 - 许可证：MIT（见 [LICENSE](LICENSE)）
@@ -40,8 +40,8 @@
 ### 方式二：发布包安装
 
 1. 从 [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) 下载：
-   - `dsh-tray-bridge-0.3.6.tgz`：安装包，包含运行所需文件；
-   - `dsh-tray-bridge-0.3.6.zip`：完整源码包，包含测试与文档。
+   - `dsh-tray-bridge-0.3.7.tgz`：安装包，包含运行所需文件；
+   - `dsh-tray-bridge-0.3.7.zip`：完整源码包，包含测试与文档。
 2. 在 DSH **插件 → 添加插件** 中选择压缩包，或填写压缩包的绝对路径。
 
 ### 方式三：本地开发链接
@@ -116,7 +116,7 @@ node scripts/web-profile-compat.mjs recover [--json]
 
 - **停用插件**：托盘菜单会在短时间（约 750 毫秒）内恢复为官方两项，无需重启 DSH；重新启用插件后自动恢复三项。
 - **DSH 更新后**：更新会覆盖安装目录中的壳内桥，详情页显示「未启用 / 壳内桥未启用」。返回详情页再次点击「重新启用托盘桥并重启 DSH」即可。
-- **卸载插件**：在 DSH 插件管理中移除 `dsh-tray-bridge`。当前版本不会自动删除已安装到 DSH 安装目录的壳内桥文件。
+- **卸载插件**：在 DSH 插件管理中移除 `dsh-tray-bridge`。当前版本不会自动删除已安装到 DSH 安装目录的壳内桥文件。若此前通过本地 `link:` 安装，卸载时插件会自动清理 profile 的 `node_modules/dsh-tray-bridge` 残留链接，避免下次安装因 `EPERM` 失败；如 DSH 已退出未执行清理，手动删除该链接后重装即可。
 
 ### 状态说明
 

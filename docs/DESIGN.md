@@ -1,6 +1,6 @@
 # dsh-tray-bridge 设计
 
-> 适用版本：0.3.6 · 目标宿主：DSH Desktop `>=0.3.0-0 <0.4.0`（Windows）
+> 适用版本：0.3.7 · 目标宿主：DSH Desktop `>=0.3.0-0 <0.4.0`（Windows）
 
 ## 1. 解决什么问题
 
@@ -55,6 +55,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 - 重新启用插件 → host 重新写状态文件 → 轮询用官方菜单模板重建副本并插入三项。
 - host 启动期有界重试：webServer/loader 就绪前立即尝试发布状态，之后每 500ms 重试、最多 30s，直到桥运行且已鉴权 `guiUrl` 写入；重试期间同类写盘失败告警只记首次，截止时汇总 warn 一次。
 - Electron `Menu` 没有删除 API，所以永远保留官方传入的 `stockMenu` 原件，只在副本上插入。
+- 卸载清理：插件 effect 释放（dispose）时启动一次有界轮询；当 profile 的 `package.json` 依赖与 `dsh.profile.bundles` 都不再包含 `dsh-tray-bridge` 后，移除 `<profile>/node_modules/dsh-tray-bridge` 残留目录项。链接 / junction 只删除入口本身，不触碰目标目录；真实目录仅在 `package.json` 包名匹配时删除。
 
 ### 3.3 三个托盘动作
 
