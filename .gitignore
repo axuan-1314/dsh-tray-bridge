@@ -1,4 +1,7 @@
 node_modules/
 *.tgz
 .DS_Store
-.cache/
+.env
+.env.*
+*.log
+*.local

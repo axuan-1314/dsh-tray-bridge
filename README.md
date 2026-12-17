@@ -1,6 +1,13 @@
 # dsh-tray-bridge · 托盘桥
 
+[![CI](https://github.com/axuan-1314/dsh-tray-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/axuan-1314/dsh-tray-bridge/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/axuan-1314/dsh-tray-bridge)](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest)
+
 为 DeepSeek Harness 桌面版的系统托盘菜单增加三项快捷操作：**新建会话**、**在浏览器打开 GUI**、**重启 DeepSeek Harness**。插件不新增托盘图标。
+
+> [!NOTE]
+> 非 DeepSeek 官方插件，与 DeepSeek 官方无关。插件启用时会解包并修改 DeepSeek Harness 桌面版的安装目录文件（`app.asar`、`main.js` 与 CLI 入口），并在本机回环地址按需启动网页版服务；启用前请阅读本文档与 [SECURITY.md](SECURITY.md)。
 
 ```
 打开 DeepSeek Harness
@@ -49,7 +56,7 @@
 在 DSH 桌面 profile 的 `cordis.patch.yml` 或 bundle 依赖中链接本仓库：
 
 ```
-link:<本仓库路径>
+link:<本仓库绝对路径，例如 D:/dev/dsh-tray-bridge>
 ```
 
 ## 使用
@@ -159,6 +166,8 @@ node scripts/web-profile-compat.mjs recover [--json]
 - [docs/WEB-PROFILE-COMPAT.md](docs/WEB-PROFILE-COMPAT.md)：网页版插件兼容模块规格
 - [docs/DETAIL.md](docs/DETAIL.md) / [docs/DETAIL.en.md](docs/DETAIL.en.md)：插件详情页文案
 - [docs/RELEASING.md](docs/RELEASING.md)：版本发布流程
+- [CONTRIBUTING.md](CONTRIBUTING.md)：贡献指南
+- [SECURITY.md](SECURITY.md)：安全策略与漏洞报告
 
 ## 开发与测试
 
@@ -171,6 +180,15 @@ node --test "test/*.test.mjs"       # 仅运行测试
 ```
 
 发布流程见 [docs/RELEASING.md](docs/RELEASING.md)。
+
+## English Overview
+
+`dsh-tray-bridge` is an unofficial community plugin for DeepSeek Harness Desktop on Windows 10/11 x64 (DSH Desktop `>=0.3.0-0 <0.4.0`). It adds **New Session**, **Open in Browser**, and **Restart DeepSeek Harness** to the official tray menu without adding a new tray icon. It also includes an on-demand local web service and optional web-profile plugin compatibility.
+
+- Install via the DSH plugin index source: `git+https://github.com/axuan-1314/dsh-tray-bridge.git`, or download the `.tgz` / `.zip` assets from [GitHub Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest).
+- Requires Node.js 22+ for development and testing (`npm test`); the plugin has zero runtime dependencies and no build step.
+- This project is not affiliated with or endorsed by DeepSeek. Enabling the plugin modifies files in the DeepSeek Harness installation directory and may start a local loopback web service on demand; see [SECURITY.md](SECURITY.md) and [docs/DESIGN.md](docs/DESIGN.md).
+- Documentation is primarily in Chinese; see [docs/DETAIL.en.md](docs/DETAIL.en.md) for the English plugin detail copy.
 
 ## 许可证
 

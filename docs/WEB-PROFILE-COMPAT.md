@@ -27,7 +27,7 @@
 # 只读计划（不写盘、不启动探测）
 node scripts/web-profile-compat.mjs plan --json
 # 或带显式路径
-node scripts/web-profile-compat.mjs plan --install-root "D:\Tools\deepseek-harness" --dsh-home "C:\Users\<你>\.dsh-rc1"
+node scripts/web-profile-compat.mjs plan --install-root "<DSH 安装目录>" --dsh-home "<DSH_HOME 目录>"
 
 # 查看状态/隔离名单/事务/锁/网页版服务是否运行
 node scripts/web-profile-compat.mjs status --json
