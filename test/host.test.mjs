@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -954,4 +954,36 @@ test("web-compat 路由：GET plan / POST apply / POST recover 可注入调用�
   );
   assert.equal(missingRoot.status, 500);
   assert.equal(missingRoot.json.code, "install-root-missing");
+});
+
+test("卸载清理：插件 dispose 后依赖被移除时清理 profile 残留的包链接", async (t) => {
+  const dshHome = tmp(t);
+  const installRoot = makeInstallRoot(t);
+  const profileDir = tmp(t);
+  const target = join(profileDir, "link-target");
+  mkdirSync(join(profileDir, "node_modules"), { recursive: true });
+  mkdirSync(target, { recursive: true });
+  writeFileSync(join(target, "package.json"), JSON.stringify({ name: "dsh-tray-bridge", version: "0.3.6" }), "utf8");
+  writeFileSync(join(target, "keep.txt"), "keep", "utf8");
+  const link = join(profileDir, "node_modules", "dsh-tray-bridge");
+  symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+  writeFileSync(
+    join(profileDir, "package.json"),
+    JSON.stringify({
+      dependencies: { "dsh-tray-bridge": "link:" + target },
+      dsh: { profile: { bundles: ["dsh-tray-bridge"] } },
+    }),
+    "utf8",
+  );
+  const { ctx, cleanups } = makeCtx();
+  const { log } = makeLog();
+  apply(ctx, {}, { dshHome, installRoot, profileDir, hostPid: 111, mainPid: 222, log });
+  disposeAll(cleanups);
+  writeFileSync(
+    join(profileDir, "package.json"),
+    JSON.stringify({ dependencies: {}, dsh: { profile: { bundles: [] } } }),
+    "utf8",
+  );
+  await waitFor(() => !existsSync(link), 2000);
+  assert.equal(existsSync(join(target, "keep.txt")), true, "不得删除链接目标");
 });
