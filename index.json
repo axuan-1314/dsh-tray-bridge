@@ -58,11 +58,14 @@
       "versions": [
         {
           "version": "0.3.6",
-          "publishTimestamp": 1797515482,
+          "publishTimestamp": 1797515937,
           "source": {
             "type": "git",
             "url": "https://github.com/axuan-1314/dsh-archive-manager",
-            "commit": "a84ab4fdba5ba67adf5a67438de45c6bf964b6db"
+            "commit": "a6d0ccdf81567cc5f2ea0c2b855c46bb6600ec33"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-0 <0.4.0"
           }
         }
       ]
