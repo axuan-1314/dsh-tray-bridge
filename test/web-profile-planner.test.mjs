@@ -368,6 +368,44 @@ test("webLocal 保留：未 managed 的网页版已有条目（含与桌面候�
   assert.equal(plan.hasChanges, true);
 });
 
+test("webLocal 保留尊重 quarantine：已隔离的 webLocal 条目剔除并给出提示，版本不匹配的隔离项不影响", () => {
+  const snapshot = makeSnapshot({
+    desktopBundles: ["demo-desktop"],
+    desktopDeps: { "demo-desktop": "link:..\\..\\plugins\\demo-desktop" },
+    bundles: {
+      "demo-desktop": { origin: "profile", manifest: pkg("demo-desktop", "1.0.0", { client: { platform: "desktop" } }) },
+      "web-local-versioned": { origin: "profile", manifest: pkg("web-local-versioned", "1.0.0") },
+    },
+    webBundles: [
+      "@deepseek-ai/dsh-base",
+      "@deepseek-ai/dsh-web-app",
+      "dsh-tray-bridge",
+      "web-local-x",
+      "web-local-versioned",
+      "demo-desktop",
+    ],
+    webDeps: {
+      "dsh-tray-bridge": "link:D:/web/tray-bridge",
+      "web-local-x": "link:D:/web/local-x",
+      "web-local-versioned": "link:D:/web/local-versioned",
+      "demo-desktop": "link:D:/web/manual-desktop",
+    },
+  });
+  const plan = planWebProfile(snapshot, {
+    quarantine: {
+      "web-local-x": { version: null, at: "2026-01-01T00:00:00.000Z", reason: "probe-failed" },
+      "web-local-versioned": { version: "1.0.0", at: "2026-01-01T00:00:00.000Z", reason: "probe-failed" },
+      "demo-desktop": { version: "0.9.0", at: "2026-01-01T00:00:00.000Z", reason: "probe-failed" },
+    },
+  });
+  assert.deepEqual(plan.webLocalBundles, ["demo-desktop"]);
+  assert.equal(plan.trial.bundles.includes("web-local-x"), false);
+  assert.equal(plan.trial.bundles.includes("web-local-versioned"), false);
+  assert.equal(plan.trial.bundles.includes("demo-desktop"), true);
+  assert.equal(plan.trial.dependencies["web-local-x"], "link:D:/web/local-x");
+  assert.equal(plan.warnings.some((line) => line.includes("web-local-x") && line.includes("隔离")), true);
+});
+
 test("no-op：目标与 web 现状、managed、overlay 完全一致时 hasChanges=false", () => {
   const spec = "link:D:/dsh/plugins/demo-web";
   const snapshot = makeSnapshot({

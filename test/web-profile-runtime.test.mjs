@@ -507,6 +507,7 @@ test("runProbe：就绪且日志干净=成功；点名失败返回 failures；�
     assert.equal(okResult.ok, true);
     assert.equal(okResult.ready, true);
     assert.deepEqual(okResult.failures, []);
+    assert.deepEqual(okResult.disabledRows, []);
     assert.equal(okResult.port, 41234);
     assert.equal(okChild.killed, true, "探测结束必须终止临时宿主");
     const spawnCall = okSpawn.calls[0];
@@ -530,6 +531,29 @@ test("runProbe：就绪且日志干净=成功；点名失败返回 failures；�
     assert.match(badResult.error, /点名失败 bundle：demo-broken/);
     assert.match(badResult.logTail, /token=\*\*\*/);
     assert.equal(badResult.logTail.includes("supersecret"), false);
+    assert.deepEqual(badResult.disabledRows, []);
+
+    // DSH 0.4 行级兼容预检禁用日志：ready 但 disabledRows 非空 → ok=false，error 点名，failures 不被污染
+    const disabledChild = new FakeChild();
+    disabledChild.kill = function kill() { this.killed = true; };
+    const disabledSpawn = fakeSpawnOf(disabledChild, (c) => {
+      process.nextTick(() => {
+        c.stderr.write(
+          'dsh: disabling profile plugin row "demo-row": Plugin demo@1.0.0 is incompatible with dsh 0.4.0: requirements {"engines.dsh":">=0.5.0"}.\n',
+        );
+        c.stderr.write(
+          "dsh: disabling profile plugin file:///C:/plugins/demo/index.js: its declared dsh requirements cannot be validated: bad engines\n",
+        );
+        c.stderr.write('dsh: skipping profile bundle "demo-broken": boom\n');
+      });
+    });
+    const disabledResult = await runProbe({ ...base, spawn: disabledSpawn, probeHttp: async () => true, timeoutMs: 500 });
+    assert.equal(disabledResult.ok, false);
+    assert.equal(disabledResult.ready, true);
+    assert.deepEqual(disabledResult.failures, ["demo-broken"]);
+    assert.deepEqual(disabledResult.disabledRows, ['row "demo-row"', "file:///C:/plugins/demo/index.js"]);
+    assert.match(disabledResult.error, /点名失败 bundle：demo-broken/);
+    assert.match(disabledResult.error, /禁用的插件条目：row "demo-row", file:\/\/\/C:\/plugins\/demo\/index\.js/);
 
     // 超时：宿主没就绪，不产生 failures
     const hangChild = new FakeChild();
