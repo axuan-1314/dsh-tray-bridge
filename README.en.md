@@ -20,8 +20,8 @@ Restart DeepSeek Harness
 Quit DeepSeek Harness
 ```
 
-- Current version: 0.3.8 (see [CHANGELOG.md](CHANGELOG.md))
-- Requirements: Windows 10/11 x64; DSH Desktop `>=0.3.0-0 <0.4.0`
+- Current version: 0.3.9 (see [CHANGELOG.md](CHANGELOG.md))
+- Requirements: Windows 10/11 x64; DSH Desktop `>=0.3.0-0 <0.4.0 || >=0.4.0-0 <0.5.0-0`
 - Release packages: [GitHub Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest)
 - License: MIT (see [LICENSE](LICENSE))
 
@@ -49,9 +49,9 @@ Quit DeepSeek Harness
 ### Option 2: Release package installation
 
 1. Download from [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest):
-   - `dsh-tray-bridge-0.3.8.tgz`: install package containing the files required at runtime;
-   - `dsh-tray-bridge-0.3.8.zip`: full source archive containing tests and documentation.
-2. In DSH **Plugins → Add Plugin**, select the install package `dsh-tray-bridge-0.3.8.tgz` or enter its absolute path.
+   - `dsh-tray-bridge-0.3.9.tgz`: install package containing the files required at runtime;
+   - `dsh-tray-bridge-0.3.9.zip`: full source archive containing tests and documentation.
+2. In DSH **Plugins → Add Plugin**, select the install package `dsh-tray-bridge-0.3.9.tgz` or enter its absolute path.
 
 ## Usage
 
@@ -149,7 +149,7 @@ Common causes include plugin upgrades, missing or changed bridge modules, and lo
 
 ### Compatibility and known limitations
 
-- Windows 10/11 x64 desktop only; DSH Desktop `>=0.3.0-0 <0.4.0`.
+- Windows 10/11 x64 desktop only; DSH Desktop `>=0.3.0-0 <0.4.0 || >=0.4.0-0 <0.5.0-0`.
 - The in-shell bridge is implemented by unpacking `app.asar` and patching `main.js` and the CLI entry point; it is not an official tray API. If DSH changes its entry structure, CLI shape, or tray menu anchors, the plugin needs a matching update.
 - Startup probing in web plugin compatibility only verifies that the web host can boot and become ready with a trial configuration; it is not a full compatibility test of every plugin feature.
 - See [docs/DESIGN.md](docs/DESIGN.md) and [docs/WEB-PROFILE-COMPAT.md](docs/WEB-PROFILE-COMPAT.md) for implementation details and boundaries (Chinese).

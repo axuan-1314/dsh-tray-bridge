@@ -6,7 +6,7 @@
 
 - Windows 10/11 x64（本项目仅支持 Windows 桌面版 DeepSeek Harness）
 - Node.js >= 22（ESM，零运行时依赖，无构建步骤）
-- 适配的 DSH Desktop 版本：`>=0.3.0-0 <0.4.0`
+- 适配的 DSH Desktop 版本：`>=0.3.0-0 <0.4.0 || >=0.4.0-0 <0.5.0-0`
 
 ## 本地验证
 

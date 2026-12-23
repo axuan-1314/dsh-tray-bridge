@@ -20,8 +20,8 @@
 退出 DeepSeek Harness
 ```
 
-- 当前版本：0.3.8（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
-- 适配环境：Windows 10/11 x64；DSH Desktop `>=0.3.0-0 <0.4.0`
+- 当前版本：0.3.9（变更记录见 [CHANGELOG.md](CHANGELOG.md)）
+- 适配环境：Windows 10/11 x64；DSH Desktop `>=0.3.0-0 <0.4.0 || >=0.4.0-0 <0.5.0-0`
 - 发布包：[GitHub Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest)
 - 许可证：MIT（见 [LICENSE](LICENSE)）
 
@@ -49,9 +49,9 @@
 ### 方式二：发布包安装
 
 1. 从 [Releases](https://github.com/axuan-1314/dsh-tray-bridge/releases/latest) 下载：
-   - `dsh-tray-bridge-0.3.8.tgz`：安装包，包含运行所需文件；
-   - `dsh-tray-bridge-0.3.8.zip`：完整源码包，包含测试与文档。
-2. 在 DSH **插件 → 添加插件** 中选择安装包 `dsh-tray-bridge-0.3.8.tgz`，或填写该文件的绝对路径。
+   - `dsh-tray-bridge-0.3.9.tgz`：安装包，包含运行所需文件；
+   - `dsh-tray-bridge-0.3.9.zip`：完整源码包，包含测试与文档。
+2. 在 DSH **插件 → 添加插件** 中选择安装包 `dsh-tray-bridge-0.3.9.tgz`，或填写该文件的绝对路径。
 
 ## 使用
 
@@ -149,7 +149,7 @@ node scripts/web-profile-compat.mjs recover [--json]
 
 ### 兼容性与已知限制
 
-- 仅支持 Windows 10/11 x64 桌面版，DSH Desktop `>=0.3.0-0 <0.4.0`。
+- 仅支持 Windows 10/11 x64 桌面版，DSH Desktop `>=0.3.0-0 <0.4.0 || >=0.4.0-0 <0.5.0-0`。
 - 壳内桥通过解包 `app.asar` 并修改 `main.js` 与 CLI 启动路径实现，不属于官方托盘 API。DSH 如需更改入口结构、CLI 形状或托盘菜单锚点，需要同步更新插件。
 - 网页版插件兼容的启动探测仅验证 web 宿主能使用试运行配置启动就绪，不等同于插件全部功能的兼容性测试。
 - 详细实现与边界见 [docs/DESIGN.md](docs/DESIGN.md) 与 [docs/WEB-PROFILE-COMPAT.md](docs/WEB-PROFILE-COMPAT.md)。
