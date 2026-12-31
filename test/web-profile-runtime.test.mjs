@@ -451,6 +451,127 @@ test("stopWebService：只杀 web 服务 pid 并清状态文件；杀不掉报 s
   }
 });
 
+test("stopWebService：同 pid 双记录逐个候选按各自 marker 校验，再按 pid 聚合 verified/unverifiable/stale", async () => {
+  const home = tempDir();
+  try {
+    const trayDir = join(home, "tray-bridge");
+    const supervisorPath = join(trayDir, "web-service-supervisor.json");
+    const statePath = join(trayDir, "web-service.json");
+    const stopPath = join(trayDir, "web-service-stop.json");
+    const writeFiles = (supervisorPid, statePid) => {
+      mkdirSync(trayDir, { recursive: true });
+      writeFileSync(supervisorPath, JSON.stringify({ version: 1, pid: supervisorPid, origin: "http://127.0.0.1:3080" }));
+      writeFileSync(
+        statePath,
+        JSON.stringify({ origin: "http://127.0.0.1:3080", entryUrl: "http://127.0.0.1:3080/?token=t", pid: statePid }),
+      );
+      writeFileSync(stopPath, "{}");
+    };
+    const filesRemaining = () => ({
+      supervisor: existsSync(supervisorPath),
+      state: existsSync(statePath),
+      stop: existsSync(stopPath),
+    });
+    const runStop = (alivePids, verifyProcess, timeoutMs = 10) => {
+      const alive = new Set(alivePids);
+      const verifiedMarkers = [];
+      const killed = [];
+      const promise = stopWebService({
+        dshHome: home,
+        isPidAlive: (pid) => alive.has(pid),
+        verifyProcess: (pid, marker) => {
+          verifiedMarkers.push([pid, marker]);
+          return verifyProcess(pid, marker);
+        },
+        killPid: (pid) => {
+          killed.push(pid);
+          alive.delete(pid);
+        },
+        wait: async () => {},
+        timeoutMs,
+      });
+      return { promise, verifiedMarkers, killed };
+    };
+
+    // 同 pid：supervisor marker=false（陈旧 supervisor.json）、host marker=true → 两次校验，杀一次并清理文件
+    writeFiles(333, 333);
+    {
+      const { promise, verifiedMarkers, killed } = runStop([333], (_pid, marker) => marker !== "supervisor.mjs");
+      const result = await promise;
+      assert.deepEqual(verifiedMarkers, [[333, "supervisor.mjs"], [333, "--profile web"]], "同一 pid 也逐个候选按各自 marker 校验");
+      assert.deepEqual(killed, [333], "聚合为 verified 后只杀一次");
+      assert.deepEqual(result, { stopped: true, pids: [333] });
+      assert.deepEqual(filesRemaining(), { supervisor: false, state: false, stop: false });
+    }
+
+    // 同 pid：true + null → 已 verified，不被第二个不可判定覆盖，仍杀一次且不抛
+    writeFiles(333, 333);
+    {
+      const { promise, verifiedMarkers, killed } = runStop([333], (_pid, marker) => (marker === "supervisor.mjs" ? true : null));
+      const result = await promise;
+      assert.deepEqual(verifiedMarkers, [[333, "supervisor.mjs"], [333, "--profile web"]]);
+      assert.deepEqual(killed, [333]);
+      assert.deepEqual(result, { stopped: true, pids: [333] });
+      assert.deepEqual(filesRemaining(), { supervisor: false, state: false, stop: false });
+    }
+
+    // 同 pid：false + null → unverifiable（不可判定优先于 stale）→ 抛错、不杀、文件保留
+    writeFiles(333, 333);
+    {
+      const { promise, verifiedMarkers, killed } = runStop([333], (_pid, marker) => (marker === "supervisor.mjs" ? false : null));
+      await assert.rejects(
+        () => promise,
+        (error) =>
+          error.code === "stop-service-failed" &&
+          /无法校验网页版服务进程身份/.test(error.message) &&
+          /333/.test(error.message),
+      );
+      assert.deepEqual(verifiedMarkers, [[333, "supervisor.mjs"], [333, "--profile web"]]);
+      assert.deepEqual(killed, []);
+      assert.deepEqual(filesRemaining(), { supervisor: true, state: true, stop: true });
+    }
+
+    // 同 pid：false + 非布尔不可判定值（如 "unknown"）→ 同样按 unverifiable 处理
+    writeFiles(333, 333);
+    {
+      const { promise, killed } = runStop([333], (_pid, marker) => (marker === "supervisor.mjs" ? false : "unknown"));
+      await assert.rejects(() => promise, (error) => error.code === "stop-service-failed" && /333/.test(error.message));
+      assert.deepEqual(killed, []);
+      assert.deepEqual(filesRemaining(), { supervisor: true, state: true, stop: true });
+    }
+
+    // 不同 pid：一个 true + 另一个 null → 任一 pid 不可判定即抛错，不杀任何进程、保留所有文件
+    writeFiles(222, 111);
+    {
+      const { promise, verifiedMarkers, killed } = runStop([111, 222], (pid) => (pid === 222 ? true : null));
+      await assert.rejects(
+        () => promise,
+        (error) =>
+          error.code === "stop-service-failed" &&
+          /无法校验网页版服务进程身份/.test(error.message) &&
+          /111/.test(error.message) &&
+          !/222/.test(error.message),
+      );
+      assert.deepEqual(verifiedMarkers, [[222, "supervisor.mjs"], [111, "--profile web"]]);
+      assert.deepEqual(killed, []);
+      assert.deepEqual(filesRemaining(), { supervisor: true, state: true, stop: true });
+    }
+
+    // 全 false（PID 均被复用）→ 不杀，按陈旧状态清理文件，stopped=false
+    writeFiles(333, 333);
+    {
+      const { promise, verifiedMarkers, killed } = runStop([333], () => false);
+      const result = await promise;
+      assert.deepEqual(verifiedMarkers, [[333, "supervisor.mjs"], [333, "--profile web"]]);
+      assert.deepEqual(killed, []);
+      assert.deepEqual(result, { stopped: false, pids: [] });
+      assert.deepEqual(filesRemaining(), { supervisor: false, state: false, stop: false });
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("web-service.json 探测快照/恢复：原本存在则还原字节，原本不存在则删除探测写入", () => {
   const home = tempDir();
   try {
