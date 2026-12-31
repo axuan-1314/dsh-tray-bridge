@@ -184,7 +184,7 @@ test("⑥ encodeVbsLauncher：UTF-16 LE + BOM，中文文本可原样解码", ()
   assert.equal(buf.subarray(2).toString("utf16le"), text);
 });
 
-test("⑧ planSupervisorStop：三态校验 —— true=verified、false=stale、null/undefined/抛出=unverifiable，同 pid 只校验一次", () => {
+test("⑧ planSupervisorStop：三态校验 —— true=verified、false=stale、null/undefined/抛出=unverifiable，同 pid 逐 marker 校验后聚合", () => {
   const alive = (set) => (pid) => set.has(pid);
   const calls = [];
   const verifyAll = (verdict) => (pid, marker) => {
@@ -268,21 +268,52 @@ test("⑧ planSupervisorStop：三态校验 —— true=verified、false=stale�
     unverifiable: [],
   });
 
-  // supervisor 与宿主同 pid：只校验一次（supervisor 优先）
-  const dedupCalls = [];
+  // supervisor 与宿主同 pid：不预去重，按各自 marker 依次校验，再按 pid 首次出现顺序聚合（结果不重复）
+  const samePid = { supervisor: { pid: 333 }, state: { pid: 333 } };
+  const samePidAlive = alive(new Set([333]));
+  const runSamePid = (supervisorVerdict, hostVerdict) => {
+    const seen = [];
+    const plan = planSupervisorStop({
+      ...samePid,
+      isAlive: samePidAlive,
+      verifyProcess: (pid, marker) => {
+        seen.push([pid, marker]);
+        return marker === "supervisor.mjs" ? supervisorVerdict : hostVerdict;
+      },
+    });
+    assert.deepEqual(
+      seen,
+      [[333, "supervisor.mjs"], [333, "--profile web"]],
+      "同 pid 的两个候选都要用各自 marker 依次校验（不预去重）",
+    );
+    return plan;
+  };
+
+  // 第一候选 false / 第二候选 true → verified 含该 pid 且只一次
+  assert.deepEqual(runSamePid(false, true), { verified: [333], stale: [], unverifiable: [] });
+  assert.deepEqual(runSamePid(true, true), { verified: [333], stale: [], unverifiable: [] });
+  // 第一候选 true / 第二候选 null → 已 verified，不被第二个 null 记为 unverifiable
+  assert.deepEqual(runSamePid(true, null), { verified: [333], stale: [], unverifiable: [] });
+  // 第一候选 null / 第二候选 true → verified
+  assert.deepEqual(runSamePid(null, true), { verified: [333], stale: [], unverifiable: [] });
+  // 第一候选 false / 第二候选 null（或 undefined）→ unverifiable（不可判定优先于 stale）
+  assert.deepEqual(runSamePid(false, null), { verified: [], stale: [], unverifiable: [333] });
+  assert.deepEqual(runSamePid(false, undefined), { verified: [], stale: [], unverifiable: [333] });
+  // 第一候选 null / 第二候选 false → 同样 unverifiable
+  assert.deepEqual(runSamePid(null, false), { verified: [], stale: [], unverifiable: [333] });
+  // 全部明确 false → stale
+  assert.deepEqual(runSamePid(false, false), { verified: [], stale: [333], unverifiable: [] });
+  // 校验抛出等同不可判定；两个候选都抛错也只聚合出一个 unverifiable
   assert.deepEqual(
     planSupervisorStop({
-      supervisor: { pid: 333 },
-      state: { pid: 333 },
-      isAlive: alive(new Set([333])),
-      verifyProcess: (pid, marker) => {
-        dedupCalls.push([pid, marker]);
-        return false;
+      ...samePid,
+      isAlive: samePidAlive,
+      verifyProcess: () => {
+        throw new Error("powershell down");
       },
     }),
-    { verified: [], stale: [333], unverifiable: [] },
+    { verified: [], stale: [], unverifiable: [333] },
   );
-  assert.deepEqual(dedupCalls, [[333, "supervisor.mjs"]]);
 });
 
 test("⑨ stopSupervisor：仅杀身份校验通过的 pid；false 不杀但清陈旧文件；null 抛错且不杀不清理", (t) => {
@@ -376,6 +407,85 @@ test("⑨ stopSupervisor：仅杀身份校验通过的 pid；false 不杀但清�
     );
     assert.deepEqual(killed, []);
     assert.deepEqual(remaining(home), { supervisor: true, state: true, stop: true });
+  }
+
+  // 同 pid：supervisor.json 与 web-service.json 记录同一 pid，按各自 marker 依次校验后聚合
+  const makeSamePidHome = () => {
+    const home = tmpDir(t, "dsh-tray-bridge-cli-stop-");
+    mkdirSync(join(home, "tray-bridge"), { recursive: true });
+    writeFileSync(webServiceSupervisorPathFor(home), JSON.stringify({ pid: 222 }));
+    writeFileSync(webServiceStatePathFor(home), JSON.stringify({ pid: 222 }));
+    writeFileSync(webServiceStopPathFor(home), JSON.stringify({ force: true }));
+    return home;
+  };
+  // supervisor marker=false、宿主 marker=true → 仍杀掉该 pid 且只杀一次，清理文件
+  {
+    const home = makeSamePidHome();
+    const killed = [];
+    stopSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: (pid, marker) => marker === "--profile web",
+      killPid: (pid) => killed.push(pid),
+    });
+    assert.deepEqual(killed, [222]);
+    assert.deepEqual(remaining(home), { supervisor: false, state: false, stop: false });
+  }
+  // supervisor marker=null、宿主 marker=true → verified 优先于不可校验
+  {
+    const home = makeSamePidHome();
+    const killed = [];
+    stopSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: (pid, marker) => (marker === "supervisor.mjs" ? null : true),
+      killPid: (pid) => killed.push(pid),
+    });
+    assert.deepEqual(killed, [222]);
+    assert.deepEqual(remaining(home), { supervisor: false, state: false, stop: false });
+  }
+  // supervisor marker=true、宿主 marker=null → 已 verified，不被第二个 null 记为 unverifiable
+  {
+    const home = makeSamePidHome();
+    const killed = [];
+    stopSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: (pid, marker) => (marker === "supervisor.mjs" ? true : null),
+      killPid: (pid) => killed.push(pid),
+    });
+    assert.deepEqual(killed, [222]);
+    assert.deepEqual(remaining(home), { supervisor: false, state: false, stop: false });
+  }
+  // supervisor marker=false、宿主 marker=null → 无 verified 且存在不可校验 → 抛错，不杀不清理
+  {
+    const home = makeSamePidHome();
+    const killed = [];
+    assert.throws(
+      () =>
+        stopSupervisor({
+          dshHome: home,
+          isAlive: () => true,
+          verifyProcess: (pid, marker) => (marker === "supervisor.mjs" ? false : null),
+          killPid: (pid) => killed.push(pid),
+        }),
+      /无法校验网页版服务进程身份（pid 222）/,
+    );
+    assert.deepEqual(killed, []);
+    assert.deepEqual(remaining(home), { supervisor: true, state: true, stop: true });
+  }
+  // 两个 marker 都明确 false → stale，不杀但清理陈旧文件
+  {
+    const home = makeSamePidHome();
+    const killed = [];
+    stopSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: () => false,
+      killPid: (pid) => killed.push(pid),
+    });
+    assert.deepEqual(killed, []);
+    assert.deepEqual(remaining(home), { supervisor: false, state: false, stop: false });
   }
 });
 

@@ -556,16 +556,111 @@ test("requestGracefulStopSync：批量校验抛错或返回非数组 → 按全�
   }
 });
 
-test("requestGracefulStopSync：批量路径去重同 pid、跳过不存活候选；全不存活不调用批量校验", (t) => {
+test("requestGracefulStopSync：批量路径不预去重 —— 同 pid 按各自 marker 依次校验，校验后去重（与注入 verifyProcess 等价）", (t) => {
+  const scenarios = [
+    {
+      name: "supervisor=false、宿主=true → 仍按宿主 marker 匹配进入 targetPids",
+      supervisorVerdict: false,
+      hostVerdict: true,
+      target: [222],
+      requested: true,
+    },
+    {
+      name: "supervisor=true、宿主=null → 已 verified，不被第二个 null 记为 unverifiable",
+      supervisorVerdict: true,
+      hostVerdict: null,
+      target: [222],
+      requested: true,
+    },
+    {
+      name: "supervisor=null、宿主=true → 宿主匹配进入 targetPids",
+      supervisorVerdict: null,
+      hostVerdict: true,
+      target: [222],
+      requested: true,
+    },
+    {
+      name: "supervisor=false、宿主=null → 无目标且不可校验，保留状态文件不发停服",
+      supervisorVerdict: false,
+      hostVerdict: null,
+      target: [],
+      requested: false,
+      stateKept: true,
+    },
+    {
+      name: "supervisor=false、宿主=false → 全部明确不匹配，清理陈旧文件",
+      supervisorVerdict: false,
+      hostVerdict: false,
+      target: [],
+      requested: false,
+      stateKept: false,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    for (const mode of ["batch", "injected"]) {
+      const dshHome = tmp(t);
+      mkdirSync(join(dshHome, "tray-bridge"), { recursive: true });
+      writeFileSync(webServiceStatePathFor(dshHome), JSON.stringify({ pid: 222 }));
+      writeFileSync(webServiceSupervisorPathFor(dshHome), JSON.stringify({ pid: 222 }));
+      const alive = new Set([222]);
+      const verdictFor = (marker) => (marker === "supervisor.mjs" ? scenario.supervisorVerdict : scenario.hostVerdict);
+      const seenQueries = [];
+      let batchCalls = 0;
+      let requestSeen = false;
+      const options = {
+        dshHome,
+        graceMs: 100,
+        pollMs: 10,
+        settleSteps: 0,
+        isAlive: (pid) => alive.has(pid),
+        sleep: () => {
+          requestSeen = existsSync(webServiceStopPathFor(dshHome));
+          alive.clear();
+        },
+        kill: () => {
+          throw new Error("graceful path must not kill");
+        },
+      };
+      if (mode === "batch") {
+        options.verifyProcesses = (queries) => {
+          batchCalls += 1;
+          seenQueries.push(queries);
+          return queries.map(({ marker }) => verdictFor(marker));
+        };
+      } else {
+        options.verifyProcess = (pid, marker) => verdictFor(marker);
+      }
+      const result = requestGracefulStopSync(options);
+      const label = `${scenario.name} [${mode}]`;
+      if (mode === "batch") {
+        assert.equal(batchCalls, 1, `${label}：批量校验仍只调用一次`);
+        assert.deepEqual(
+          seenQueries,
+          [[{ pid: 222, marker: "supervisor.mjs" }, { pid: 222, marker: "--profile web" }]],
+          `${label}：不预去重，按 supervisor→宿主原始顺序传两个候选`,
+        );
+      }
+      assert.deepEqual(result.targetPids, scenario.target, label);
+      assert.equal(result.requested, scenario.requested, label);
+      assert.equal(requestSeen, scenario.requested, `${label}：停服请求文件`);
+      const stateKept = scenario.stateKept === true;
+      assert.equal(existsSync(webServiceStatePathFor(dshHome)), stateKept, `${label}：状态文件保留/清理`);
+      assert.equal(existsSync(webServiceSupervisorPathFor(dshHome)), stateKept, `${label}：supervisor 文件保留/清理`);
+    }
+  }
+});
+
+test("requestGracefulStopSync：批量路径跳过不存活候选；全不存活不调用批量校验", (t) => {
   const dshHome = tmp(t);
   mkdirSync(join(dshHome, "tray-bridge"), { recursive: true });
-  writeFileSync(webServiceStatePathFor(dshHome), JSON.stringify({ pid: 222 }));
+  writeFileSync(webServiceStatePathFor(dshHome), JSON.stringify({ pid: 111 }));
   writeFileSync(webServiceSupervisorPathFor(dshHome), JSON.stringify({ pid: 222 }));
   const alive = new Set([222]);
   const calls = [];
   const result = requestGracefulStopSync({
     dshHome,
-    graceMs: 0,
+    graceMs: 100,
     pollMs: 10,
     settleSteps: 0,
     verifyProcesses: (queries) => {
@@ -573,14 +668,14 @@ test("requestGracefulStopSync：批量路径去重同 pid、跳过不存活候�
       return [true];
     },
     isAlive: (pid) => alive.has(pid),
-    sleep: () => {},
-    kill: (pid) => {
-      alive.delete(pid);
-      return true;
+    sleep: () => alive.clear(),
+    kill: () => {
+      throw new Error("graceful path must not kill");
     },
   });
-  assert.deepEqual(calls, [[{ pid: 222, marker: "supervisor.mjs" }]], "同 pid 只查询一次（supervisor 优先）");
+  assert.deepEqual(calls, [[{ pid: 222, marker: "supervisor.mjs" }]], "不存活候选不参与查询");
   assert.deepEqual(result.targetPids, [222]);
+  assert.equal(result.requested, true);
 
   writeFileSync(webServiceStatePathFor(dshHome), JSON.stringify({ pid: 111 }));
   writeFileSync(webServiceSupervisorPathFor(dshHome), JSON.stringify({ pid: 222 }));

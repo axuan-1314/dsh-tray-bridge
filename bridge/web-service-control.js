@@ -309,7 +309,8 @@ export function processCommandsMatch(queries, deps = {}) {
  * 只在 DSH 桌面更新握手（quitAndInstall 之前）调用——这是唯一自动停服时机。
  * 停服/杀进程前先校验 PID 身份（防止 PID 复用误杀）：返回 true=匹配、false=明确不匹配
  * （PID 已复用）、null/undefined=查询不可用（保留状态文件、不发停服也不杀，交给下次握手/人工处理）。
- * 默认对存活去重候选只做一次批量查询（processCommandsMatch，可用 options.verifyProcesses 注入）；
+ * 默认对全部存活候选（supervisor→宿主原始顺序，不预去重，同 pid 按各自 marker 依次校验，校验后去重）
+ * 只做一次批量查询（processCommandsMatch，可用 options.verifyProcesses 注入）；
  * 传入 options.verifyProcess 时保持逐候选调用 verifyProcess(pid, marker)。
  * @returns {{ requested: boolean, graceful: boolean, targetPids: number[], killedPids: number[], remainingPids: number[] }}
  */
@@ -354,11 +355,13 @@ export function requestGracefulStopSync(options = {}) {
       // verdict === false：明确不是我们的进程（PID 被复用），不加入目标
     }
   } else {
-    // 默认路径：对存活且去重的候选（supervisor 在前、宿主在后）一次批量查询。
+    // 默认路径：不按 pid 预去重——全部存活候选按 supervisor→宿主原始顺序一次批量查询
+    // （同 pid 的两个候选各自带 marker，processCommandsMatch 按 entry 的 marker 分别判定），
+    // 校验后再按 targetPids 去重，与注入 verifyProcess 的逐候选路径等价。
     const verifyProcesses = typeof options.verifyProcesses === "function" ? options.verifyProcesses : processCommandsMatch;
     const pending = [];
     for (const { pid, marker } of candidates) {
-      if (pid === null || pending.some((candidate) => candidate.pid === pid) || !isAlive(pid)) continue;
+      if (pid === null || !isAlive(pid)) continue;
       pending.push({ pid, marker });
     }
     if (pending.length > 0) {
@@ -369,6 +372,7 @@ export function requestGracefulStopSync(options = {}) {
         verdicts = null; // 批量校验抛错 → 全部按 null（不可校验）处理
       }
       pending.forEach(({ pid }, index) => {
+        if (targetPids.includes(pid)) return; // 校验后去重（同 pid 按各自 marker 依次校验）
         const verdict = Array.isArray(verdicts) ? verdicts[index] : null;
         if (verdict === true) targetPids.push(pid);
         else if (verdict === null || verdict === undefined) hadUnverifiable = true;

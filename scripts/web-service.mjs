@@ -211,11 +211,12 @@ export function startSupervisor(options = {}) {
 
 /**
  * 规划 stopSupervisor 的停止动作（纯函数，可注入判活/身份校验）：
- *   候选顺序 supervisor.json（marker "supervisor.mjs"）→ web-service.json（marker "--profile web"），同 pid 只校验一次。
- *   verified：存活且身份匹配（verdict true）→ 应 taskkill；
- *   stale：存活但身份明确不匹配（verdict false，PID 已被无关进程复用）→ 不杀，仅清理陈旧状态文件；
- *   unverifiable：存活但身份查询不可用（null/undefined/抛出）→ 不杀、不清理并报错。
- * 不存活/缺省/非法 pid 不进入任何列表（其状态文件按陈旧文件清理）。
+ *   候选顺序 supervisor.json（marker "supervisor.mjs"）→ web-service.json（marker "--profile web"）。
+ *   不按 pid 预去重：每个存活候选都用各自 marker 校验，再按 pid 首次出现顺序聚合（返回的 pid 不重复）：
+ *   - verified：该 pid 任一候选 verdict===true（身份匹配）→ 应 taskkill；
+ *   - unverifiable：否则任一候选为 null/undefined/抛出等不可判定值 → 不杀、不清理并报错；
+ *   - stale：否则全部候选均明确 false（PID 已被无关进程复用）→ 不杀，仅清理陈旧状态文件。
+ * 不存活/缺省/非法 pid 不参与校验，也不进入任何列表（其状态文件按陈旧文件清理）。
  */
 export function planSupervisorStop({
   supervisor = null,
@@ -227,22 +228,33 @@ export function planSupervisorStop({
     { pid: supervisor !== null && supervisor !== undefined ? supervisor.pid : null, marker: SUPERVISOR_MARKER },
     { pid: state !== null && state !== undefined ? state.pid : null, marker: HOST_MARKER },
   ];
-  const verified = [];
-  const stale = [];
-  const unverifiable = [];
-  const seen = new Set();
+  const order = [];
+  const outcomeByPid = new Map();
   for (const { pid, marker } of candidates) {
-    if (!Number.isInteger(pid) || pid <= 0 || seen.has(pid) || !isAlive(pid)) continue;
-    seen.add(pid);
+    if (!Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) continue;
     let verdict;
     try {
       verdict = verifyProcess(pid, marker);
     } catch {
       verdict = null;
     }
-    if (verdict === true) verified.push(pid);
-    else if (verdict === false) stale.push(pid);
-    else unverifiable.push(pid); // null/undefined 及其它不可判定值 → 保守视为不可校验
+    if (!outcomeByPid.has(pid)) order.push(pid);
+    const previous = outcomeByPid.get(pid);
+    let outcome;
+    if (previous === "verified" || verdict === true) outcome = "verified";
+    else if (previous === "unverifiable") outcome = "unverifiable"; // 已有不可判定候选；后续仅 true 可提升
+    else if (verdict === false) outcome = "stale";
+    else outcome = "unverifiable"; // null/undefined 及其它不可判定值 → 保守视为不可校验
+    outcomeByPid.set(pid, outcome);
+  }
+  const verified = [];
+  const stale = [];
+  const unverifiable = [];
+  for (const pid of order) {
+    const outcome = outcomeByPid.get(pid);
+    if (outcome === "verified") verified.push(pid);
+    else if (outcome === "unverifiable") unverifiable.push(pid);
+    else stale.push(pid);
   }
   return { verified, stale, unverifiable };
 }
