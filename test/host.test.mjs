@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -986,4 +986,111 @@ test("卸载清理：插件 dispose 后依赖被移除时清理 profile 残留�
   );
   await waitFor(() => !existsSync(link), 2000);
   assert.equal(existsSync(join(target, "keep.txt")), true, "不得删除链接目标");
+});
+
+test("buildStatus：传入 install 预计算结果时不再自行体检，未传时行为不变", (t) => {
+  const dshHome = tmp(t);
+  const root = tmp(t);
+  writeFileSync(join(root, "DeepSeek Harness.exe"), "exe");
+  assert.equal(buildStatus({ installRoot: root, dshHome }).status, "inactive");
+
+  const injected = buildStatus({
+    installRoot: join(root, "does-not-exist"),
+    dshHome,
+    install: {
+      state: "outdated",
+      layout: "unpacked",
+      installed: false,
+      legacy: false,
+      installedVersion: "0.0.1",
+      detail: "injected detail",
+    },
+  });
+  assert.equal(injected.status, "outdated");
+  assert.equal(injected.installState, "outdated");
+  assert.equal(injected.installDetail, "injected detail");
+  assert.equal(injected.installedVersion, "0.0.1");
+  assert.equal(injected.layout, "unpacked");
+  assert.equal(injected.canEnable, true);
+});
+
+test("/state：复用 install 体检缓存；安装文件变化后立即重新体检", async (t) => {
+  const { dshHome, root } = makeInstalledBridgeFixture(t);
+  const { ctx, routes, cleanups } = makeCtx();
+  apply(ctx, {}, {
+    dshHome,
+    installRoot: root,
+    hostPid: 111,
+    mainPid: 222,
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  t.after(() => disposeAll(cleanups));
+
+  const modulePath = join(root, "resources", "app", "lib", "dsh-tray-bridge", "plugin.js");
+  const fixed = new Date("2026-02-01T00:00:00.000Z");
+  utimesSync(modulePath, fixed, fixed);
+
+  const first = await callRoute(routes.get(`${API_PREFIX}/state`), request({ url: `${API_PREFIX}/state` }));
+  assert.equal(first.json.status, "active");
+
+  // 同 size 改内容并把 mtime 还原：stat 签名不变 → 命中缓存（真实体检会判 module drift）。
+  const bytes = readFileSync(modulePath);
+  bytes[0] ^= 0x01;
+  writeFileSync(modulePath, bytes);
+  utimesSync(modulePath, fixed, fixed);
+  const cached = await callRoute(routes.get(`${API_PREFIX}/state`), request({ url: `${API_PREFIX}/state` }));
+  assert.equal(cached.json.status, "active");
+
+  // 仅改 mtime：签名变化 → 立即重新体检 → outdated。
+  const later = new Date(fixed.getTime() + 5000);
+  utimesSync(modulePath, later, later);
+  const outdated = await callRoute(routes.get(`${API_PREFIX}/state`), request({ url: `${API_PREFIX}/state` }));
+  assert.equal(outdated.json.status, "outdated");
+  assert.equal(outdated.json.installState, "outdated");
+
+  // app.asar 出现：布局回退 packed → inactive/absent。
+  writeFileSync(join(root, "resources", "app.asar"), "new official archive");
+  const packed = await callRoute(routes.get(`${API_PREFIX}/state`), request({ url: `${API_PREFIX}/state` }));
+  assert.equal(packed.json.installState, "absent");
+  assert.equal(packed.json.status, "inactive");
+  assert.equal(packed.json.enabled, false);
+});
+
+test("enable：/state 缓存过 active 后仍按实时体检判定（app.asar 出现 → 进入 spawn）", async (t) => {
+  const { dshHome, root } = makeInstalledBridgeFixture(t);
+  const { ctx, routes, cleanups } = makeCtx();
+  const spawns = [];
+  apply(ctx, {}, {
+    dshHome,
+    installRoot: root,
+    hostPid: 111,
+    mainPid: 222,
+    spawnHelper: (requestPath) => {
+      spawns.push(requestPath);
+      return { pid: 99999995 };
+    },
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+  });
+  t.after(() => disposeAll(cleanups));
+
+  const state = await callRoute(routes.get(`${API_PREFIX}/state`), request({ url: `${API_PREFIX}/state` }));
+  assert.equal(state.json.status, "active");
+  assert.equal(state.json.enabled, true);
+
+  // 官方 app.asar 出现：实时体检为 absent；/enable 不得复用缓存 active 而返回 already。
+  writeFileSync(join(root, "resources", "app.asar"), "new official archive");
+  const enabled = await callRoute(
+    routes.get(`${API_PREFIX}/enable`),
+    request({ method: "POST", url: `${API_PREFIX}/enable`, body: {} }),
+  );
+  assert.equal(enabled.status, 202);
+  assert.equal(enabled.json.ok, true);
+  assert.equal(enabled.json.pending, true);
+  assert.equal(enabled.json.already, undefined);
+  assert.equal(spawns.length, 1);
+  assert.equal(spawns[0], requestFilePath(dshHome));
+
+  const pending = await callRoute(routes.get(`${API_PREFIX}/state`), request({ url: `${API_PREFIX}/state` }));
+  assert.equal(pending.json.status, "pending");
+  assert.equal(pending.json.pending, true);
 });

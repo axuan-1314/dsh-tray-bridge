@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   truncateSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +22,7 @@ import {
 } from "../lib/install-lib.js";
 import {
   BACKUP_SUFFIX,
+  createInstallInspectionCache,
   defaultBridgeSourceDir,
   extractAsar,
   inspectBridge,
@@ -602,4 +604,103 @@ test("resolveInstallRoot：从 exe 路径或 DSH_INSTALL_DIR 都能定位，且�
   mkdirSync(deep, { recursive: true });
   assert.equal(resolveInstallRoot({ DSH_INSTALL_DIR: deep }, join(tmpdir(), "fake-node.exe")), root);
   assert.equal(resolveInstallRoot({ DSH_NODE_EXECUTABLE: join(tmpdir(), "nope", "x.exe") }, join(tmpdir(), "fake-node.exe")), null);
+});
+
+function makeInspectionCacheFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), "dsh-tray-bridge-cache-"));
+  const sourceDir = mkdtempSync(join(tmpdir(), "dsh-tray-bridge-cache-src-"));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(sourceDir, { recursive: true, force: true });
+  });
+  writeFileSync(join(root, "DeepSeek Harness.exe"), "fake exe");
+  const appDir = join(root, "resources", "app");
+  const installedDir = join(appDir, "lib", "dsh-tray-bridge");
+  const cliDir = join(root, "resources", "runtime", "cli", "bin");
+  const hostCliDir = join(appDir, "dsh", "node_modules", "@deepseek-ai", "dsh-desktop-host", "lib");
+  mkdirSync(installedDir, { recursive: true });
+  mkdirSync(cliDir, { recursive: true });
+  mkdirSync(hostCliDir, { recursive: true });
+  const files = {
+    main: join(appDir, "lib", "main.js"),
+    manifest: join(installedDir, BRIDGE_MANIFEST_FILE),
+    cli: join(cliDir, "dsh.cmd"),
+    hostCli: join(hostCliDir, "cli.js"),
+  };
+  writeFileSync(files.main, "main");
+  writeFileSync(files.manifest, "{}");
+  writeFileSync(files.cli, "cli");
+  writeFileSync(files.hostCli, "host-cli");
+  for (const name of BRIDGE_MODULE_FILES) {
+    writeFileSync(join(installedDir, name), `installed ${name}`);
+    writeFileSync(join(sourceDir, name), `source ${name}`);
+  }
+  return { root, sourceDir, files, installedDir, appDir };
+}
+
+test("createInstallInspectionCache：签名未变复用结果；任一输入变化或 clear 后重新体检", (t) => {
+  const { root, sourceDir, files, installedDir } = makeInspectionCacheFixture(t);
+  const calls = [];
+  const cache = createInstallInspectionCache({
+    inspect: (installRoot, dir) => {
+      const result = { state: "installed", seq: calls.length + 1, installRoot, dir };
+      calls.push(result);
+      return result;
+    },
+  });
+
+  const first = cache.inspect(root, sourceDir);
+  assert.equal(calls.length, 1);
+  assert.equal(cache.inspect(root, sourceDir), first, "未变化时直接返回上次的对象");
+  assert.equal(calls.length, 1, "未变化时不调用底层体检");
+
+  let previous = first;
+  const expectReinspect = (label, mutate) => {
+    const beforeCount = calls.length;
+    mutate();
+    const result = cache.inspect(root, sourceDir);
+    assert.equal(calls.length, beforeCount + 1, `${label} 应触发重新体检`);
+    assert.notEqual(result, previous, `${label} 应返回新结果`);
+    previous = result;
+    assert.equal(cache.inspect(root, sourceDir), result, `${label} 后重新缓存`);
+    assert.equal(calls.length, beforeCount + 1, `${label} 后第二次命中缓存`);
+  };
+
+  expectReinspect("main.js 内容长度变化", () => {
+    writeFileSync(files.main, "main content changed");
+  });
+  expectReinspect("main.js 仅 mtime 变化（size 不变）", () => {
+    const fixed = new Date("2026-03-01T00:00:00.000Z");
+    utimesSync(files.main, fixed, fixed);
+  });
+  expectReinspect("installed.json 变化", () => {
+    writeFileSync(files.manifest, '{"version":1}');
+  });
+  expectReinspect("安装副本桥模块变化", () => {
+    writeFileSync(join(installedDir, BRIDGE_MODULE_FILES[0]), "installed plugin changed");
+  });
+  expectReinspect("源码桥模块变化", () => {
+    writeFileSync(join(sourceDir, BRIDGE_MODULE_FILES[1]), "source menu changed");
+  });
+  expectReinspect("dsh.cmd CLI 变化", () => {
+    writeFileSync(files.cli, "cli changed");
+  });
+  expectReinspect("host CLI 变化", () => {
+    writeFileSync(files.hostCli, "host cli changed");
+  });
+  expectReinspect("app.asar 出现", () => {
+    writeFileSync(join(root, "resources", "app.asar"), "archive");
+  });
+  expectReinspect("app.asar 被移走", () => {
+    rmSync(join(root, "resources", "app.asar"));
+  });
+  expectReinspect("桌面 exe 消失", () => {
+    rmSync(join(root, "DeepSeek Harness.exe"));
+  });
+
+  const beforeClear = calls.length;
+  cache.clear();
+  const afterClear = cache.inspect(root, sourceDir);
+  assert.equal(calls.length, beforeClear + 1, "clear 后应重新体检");
+  assert.notEqual(afterClear, previous);
 });
