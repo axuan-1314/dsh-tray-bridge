@@ -70,7 +70,7 @@ To verify: the detail page badge shows "In-shell bridge enabled" and the tray co
 ### The three tray actions
 
 - **New Session**: opens the main DSH window and starts a new session. The first poll aligns with the delivered cursor so requests are not lost; if the main window cannot be opened, a message is shown directly and the request is not queued.
-- **Open GUI in Browser**: opens an already-running web version first; otherwise starts one on demand. Startup waits up to about 70 seconds and falls back to the desktop app entry on failure or timeout. Repeated clicks run the action only once; if an existing service is temporarily unresponsive, it retries within a 3-second grace period without starting a duplicate.
+- **Open GUI in Browser**: opens an already-running web version first; otherwise starts one on demand. Startup waits up to about 70 seconds; on failure or timeout it falls back to the desktop app entry and notifies the reason. Repeated clicks run the action only once; if an existing service is temporarily unresponsive, it retries within a 3-second grace period without starting a duplicate.
 - **Restart DeepSeek Harness**: restarts the desktop app through the official quit flow. After canceling the restart confirmation, clicking the official "Quit" performs a normal quit and does not trigger a restart.
 
 ### On-demand web service
@@ -108,7 +108,7 @@ node scripts/web-profile-compat.mjs recover [--json]
 Workflow:
 
 1. **View plan**: shows how each plugin will be handled (carried over directly, auto-probed, skipped for now, etc.).
-2. **Apply to web**: saves a snapshot of the current configuration and starts a temporary web host once for probing. Plugins whose compatibility cannot be confirmed are kept if they load normally; plugins that clearly fail to load are isolated automatically without affecting other plugins.
+2. **Apply to web**: saves a snapshot of the current configuration and starts a temporary web host once for probing. Plugins whose compatibility cannot be confirmed are kept if they load normally; plugins that clearly fail to load are isolated automatically without affecting other plugins. If the web service is running, the apply is rejected first; click the 「停止网页版服务并应用」 (Stop Web Service and Apply) button shown in the section to stop only the web side and continue (the desktop app is not affected).
 3. **Recover last failure**: after a failure or interruption, restores the state from before the operation.
 
 This module only adjusts the set of plugins loaded by the web version; it does not modify desktop configuration or third-party plugin files. See [docs/WEB-PROFILE-COMPAT.md](docs/WEB-PROFILE-COMPAT.md) for the complete rules.
@@ -139,7 +139,7 @@ The plugin switch controls the host plugin; whether the in-shell bridge is activ
 The update overwrites the in-shell bridge files; this is expected. Return to the **Plugins → Tray Bridge** detail page and enable it once again.
 
 **"Open in Browser" does not respond or takes a long time.**
-The first use starts the web version on demand and can take up to about 70 seconds, showing "Starting web service..." while waiting. On failure or timeout it falls back to the desktop app entry. Check `web-service.log` and `bridge.log` when troubleshooting.
+The first use starts the web version on demand and can take up to about 70 seconds, showing "Starting web service..." while waiting. On failure or timeout it falls back to the desktop app entry and notifies the reason. Check `web-service.log` and `bridge.log` when troubleshooting.
 
 **The web version keeps running after closing the browser page.**
 This is normal; background tasks may still be running. Click "Quit Web Service" on the web settings page "Tray Bridge", or run `node scripts/web-service.mjs stop`.

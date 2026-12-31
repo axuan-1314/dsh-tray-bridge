@@ -64,7 +64,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
   - 入口三态（`inspectWebServiceState`）：`live`（pid 活 + HTTP 探活有应答）→ 直接 `shell.openExternal(entryUrl)`；`absent`/`dead`（无有效状态文件或 pid 已死）→ 按需拉起；`unreachable`（pid 活但探活失败/超时）→ 用 `waitForExistingWebServiceEntry` 在 3 秒宽限内每 500ms 重试（不直接重复拉起）；宽限内变 live 则打开，仍无响应则**不重复拉起**、回退桌面宿主入口（桌面也没有时提示原因）；
   - 无活入口 → `await launchWebService()`（异步 PowerShell，异常被捕获，不阻塞主线程；WMI `Win32_Process.Create` → wscript → 一次性 launcher）→ `waitForWebServiceReady` 等入口就绪：整体超时 70s；从未见到存活的 supervisor（`web-service-supervisor.json` 的 pid）超过 15s 以「启动器未运行」提前失败；见过 supervisor 后其退出/消失则再读一次入口，仍无则提前以「启动器已退出」失败 → 打开；
   - 整个动作单飞（`openBrowserInFlight`）：快速双击复用同一 Promise，只走一次流程、只 `shell.openExternal` 一次；
-  - 启动失败或超时 → 回退桌面宿主 `guiUrl`（`chooseWebEntry` 纯函数选择）。
+  - 启动失败或超时（含 `unreachable` 宽限后仍无响应）→ 回退桌面宿主 `guiUrl`（`chooseWebEntry` 纯函数选择），写 `bridge.log` 并发送静默通知说明原因（不弹模态框）。
 - **重启**：`restartIntent.arm()` → `app.quit()`；只有真正走到 `will-quit` 才 `app.relaunch()`。意图 15s 过期；`decorateTrayMenu` 用 `wrapOfficialQuitClick` 包装官方退出菜单项（幂等），点击时先同步 `restartIntent.disarm()`（不触发 `onExpire`，异常吞掉不阻断退出），所以取消确认后再点官方「退出」就是退出，不会把下一次退出变成重启；包装失败只记日志，不影响已插入的三项。
 
 失败隔离：托盘动作同步/异步异常都写 `bridge.log` 并弹一次警示框；壳内所有钩子都用 try/catch 包住，不让壳崩。
@@ -72,6 +72,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 ### 3.4 按需网页版服务
 
 - launcher 只 spawn `dsh --profile web --no-open --host 127.0.0.1 --port 3080`，把日志写到 `web-service.log`（token 打码，256 KiB 封顶）；宿主退出后 launcher 退出，不自动重启、不登录自启。
+- launcher 单实例、CLI 启动/停服判定对记录 pid 做 `Win32_Process` 命令行身份校验（launcher 含 `supervisor.mjs`、宿主含 `--profile web`）：身份明确不匹配（PID 复用）按陈旧处理，查询不可用（`null`）保守处理（按已运行/拒绝停服）。
 - `web-service.mjs install` 生成的 `web-service-launch.vbs` 用 UTF-16 LE + BOM（FF FE）编码，兼容非 ASCII 路径（Windows Script Host 不识别无 BOM 的 UTF-8，会乱码静默失败）。
 - web profile 的宿主插件写 `web-service.json`（含 `origin/entryUrl/pid/supervisorPid/startedAt`），并注册：
   - `GET /api/dsh-tray-bridge/state`：`{ok,mode:"web",status:"web",version,hostPid,pid,origin,activeWork,liveClient,autoExitWhenPageClosed,idleGraceMs,installRoot}`
@@ -82,7 +83,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 
 ### 3.5 更新握手
 
-`autoUpdater.quitAndInstall` 前同步调用 `requestGracefulStopSync()`：先用 `Win32_Process` 校验候选 PID 命令行（launcher 含 `supervisor.mjs`、宿主含 `--profile web`），不匹配视为 PID 复用并清理陈旧状态；查询不可用（三态 `null`）且没有已验证目标时保留状态文件、不发停服也不强杀。随后原子写入 stop 文件（tmp+rename）等 web 宿主优雅退出（宽限次数 `ceil(graceMs/pollMs)`，`graceMs=0` 不等待）；仍有残留才 `taskkill /PID /T /F`，按最终存活结果报告 `killedPids` / `remainingPids`，全部消失才清理状态文件。普通退出不影响网页版。
+`autoUpdater.quitAndInstall` 前同步调用 `requestGracefulStopSync()`：先用一次 PowerShell 批量查询 `Win32_Process` 校验候选 PID 命令行（launcher 含 `supervisor.mjs`、宿主含 `--profile web`）并按各自 marker 校验后再去重，不匹配视为 PID 复用并清理陈旧状态；查询不可用（三态 `null`）且没有已验证目标时保留状态文件、不发停服也不强杀。随后原子写入 stop 文件（tmp+rename）等 web 宿主优雅退出（宽限次数 `ceil(graceMs/pollMs)`，`graceMs=0` 不等待）；仍有残留才 `taskkill /PID /T /F`，按最终存活结果报告 `killedPids` / `remainingPids`，全部消失才清理状态文件。普通退出不影响网页版。
 - 网页版探活统一用 `bridge/web-service-state.js` 的 `probeHttpUrl`（`node:http`/`node:https`，收到响应头即成功），不受 WHATWG `fetch` 的 6000/10080 等禁用端口限制；托盘按需拉起用异步 PowerShell（`launchWebService`），不阻塞 Electron 主线程；`scripts/web-service.mjs` 的 `open` 用 `rundll32.exe url.dll,FileProtocolHandler` 传参，不经 `cmd.exe`。
 
 ### 3.6 网页版插件兼容（可选模块，`lib/web-profile-compat/`）
@@ -92,7 +93,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 - **overlay**：include/probe 的元数据 `excludeEntries` 与策略全局 `excludeEntries` 合并去重写 `<DSH_HOME>/web-profile-compat/overlay/`（本地 bundle 包，`dsh.bundle.patch` 为 `- id: <entry>\n  disabled: true`），web 依赖用 `link:<绝对路径>`，bundle 名追加到 `dsh.profile.bundles` 末尾（用户 `cordis.patch.yml` 在其后应用，可覆盖）。
 - **apply**：`lock.json`（属主 token + pid，陈旧锁 rename 原子回收）→ 拒绝残留事务（提示 `recover`）→ 检测 web 服务在运行则默认拒绝（`--stop-service` 才只停 web 服务 pid）→ 单槽 `transaction/` 快照（web `package.json`/`pnpm-lock.yaml`、`state.json`、overlay 两文件；最后写 `tx.json` ready 标记）→ 写 overlay 与 web 清单 → 官方 `dsh plugin --profile web install`（有桌面 exe 时 `--expose-internals <cli>` + `ELECTRON_RUN_AS_NODE=1`，兼容 packed/unpacked）→ 随机端口真实 web 宿主探测（`DSH_TELEMETRY_DISABLED=1`；探测前后快照/恢复 `tray-bridge/web-service.json`；只解析 `skipping profile bundle` / `cannot resolve profile bundle` 点名的包）→ 成功提交 `state.json` 并删事务；点名且属 trial 受管候选的包隔离并重试（有限次数）；基础设施/未归因失败回滚且不隔离；回滚 = 恢复快照 + 重跑官方 install 对齐 `node_modules` + 清事务（对齐失败保留事务）。
 - **recover / status**：`recover` 恢复快照 → 官方 install → 清事务（幂等；服务运行中拒绝）；`status` 只读摘要（policy/state/事务/锁/服务）。
-- **UI/路由**：`lib/index.js` 桌面分支懒加载注册 `GET /web-compat/plan`、`POST /web-compat/apply`、`POST /web-compat/recover`（默认鉴权 + loopback；冲突类 409，其他 500，`{ok:false,code,message}`）；`client.js` 的 `WebCompatSection` 嵌入 `plugins.detail.section`，挂载不自动请求，点击才读计划/应用/恢复（apply/recover 超时 5 分钟）。
+- **UI/路由**：`lib/index.js` 桌面分支懒加载注册 `GET /web-compat/plan`、`POST /web-compat/apply`、`POST /web-compat/recover`（默认鉴权 + loopback；冲突类 409，其他 500，`{ok:false,code,message}`）；`client.js` 的 `WebCompatSection` 嵌入 `plugins.detail.section`，挂载不自动请求，点击才读计划/应用/恢复（apply/recover 超时 5 分钟）；apply 遇 409 `web-service-running` 时提供「停止网页版服务并应用」按钮（重发 body `{stopService:true}`，只停网页端）。
 
 ## 4. 状态与数据
 
@@ -106,7 +107,7 @@ DSH 官方托盘只有「打开 / 退出」两项，而插件跑在 host 子进�
 | `outdated` | 有标记但 `main.js` 片段形状不可识别（`driftedSnippet`）、模块缺失/内容不一致（`missingModules`/`driftedModules`）、或 CLI 补丁缺失/被还原（`driftedCli`：`dsh launcher` / `dsh runtime resolution`） | 需要重新启用（文案区分版本升级 / 同版本内容不一致） |
 | `unrecognized` | 不认识安装目录 / 读文件失败 | 找不到安装 |
 
-桌面 `/state` 返回：`{ok,status,enabled,installState,installDetail,installedVersion,legacy,layout,pending,phase,message,activeWork,canEnable,version,installRoot,hostPid,mainPid,journalUpdatedAt}`。`installedVersion` 来自安装副本的 `installed.json`，旧安装没有该文件时为 `null`。
+桌面 `/state` 返回：`{ok,status,enabled,installState,installDetail,installedVersion,legacy,layout,pending,phase,message,activeWork,canEnable,version,installRoot,hostPid,mainPid,journalUpdatedAt}`。`installedVersion` 来自安装副本的 `installed.json`，旧安装没有该文件时为 `null`。桌面 `/state` 对 `inspectBridge` 结果按文件 size+mtime 签名缓存（覆盖 exe 候选、`app.asar`、`main.js`、`installed.json`、10 个桥模块目标与源文件、两个 CLI 文件）；`/enable` 仍实时体检，`inspectBridge` 本身无缓存。
 
 ### `<DSH_HOME>/tray-bridge/` 文件
 
