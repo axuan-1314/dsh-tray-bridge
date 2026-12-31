@@ -1452,6 +1452,142 @@ test("WebCompatSection：读取失败/应用被拒（409）显示错误，失败
   assert.equal(ctx.byAttr("data-dtb-web-compat-apply")[0].props.disabled, false);
 });
 
+test("WebCompatSection：apply 因网页版服务运行被拒（409）时可一键停止网页版服务并应用", async (t) => {
+  const plan = {
+    runtimeVersion: "0.3.0-rc.3",
+    hasChanges: true,
+    decisions: [],
+    pendingExemptions: [],
+    warnings: [],
+    trial: { bundles: [] },
+  };
+  let releaseStop = null;
+  const ctx = await setupEntry(t, "WebCompatSection", {}, (request) => {
+    if (request.url.endsWith("/web-compat/plan")) return { status: 200, body: plan };
+    if (request.url.endsWith("/web-compat/apply")) {
+      const body = JSON.parse(request.init.body);
+      if (body.stopService === true) {
+        return new Promise((resolve) => {
+          releaseStop = () =>
+            resolve({
+              status: 200,
+              body: { ok: true, changed: true, quarantined: ["demo-bad"], applied: { bundles: [], dependencies: {} } },
+            });
+        });
+      }
+      return { status: 409, body: { ok: false, code: "web-service-running", message: "网页版服务正在运行（pid 321）…" } };
+    }
+    throw new Error("unexpected: " + request.url);
+  });
+
+  // 计划区提示保留「若网页版服务正在运行，应用会被拒绝」并说明可一键停止
+  ctx.byAttr("data-dtb-web-compat-plan")[0].props.onClick();
+  await ctx.settle();
+  assert.match(ctx.text(), /若网页版服务正在运行，应用会被拒绝/);
+
+  // 普通 apply 被 409 拒绝：保留错误文本，同时出现停止服务并应用的提示区
+  ctx.byAttr("data-dtb-web-compat-apply")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  const rejected = ctx.requests.find((request) => request.url.endsWith("/web-compat/apply"));
+  assert.equal(rejected.init.method, "POST");
+  assert.deepEqual(JSON.parse(rejected.init.body), {});
+  assert.equal(rejected.init.headers["content-type"], "application/json");
+  assert.equal(ctx.byAttr("data-dtb-web-compat-error").length, 1);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-error")[0].props.role, "alert");
+  assert.equal(ctx.text().includes("网页版服务正在运行（pid 321）…"), true);
+  const offers = ctx.byAttr("data-dtb-web-compat-stop-offer");
+  assert.equal(offers.length, 1);
+  assert.equal(offers[0].props.className.includes("dtb-warn"), true);
+  assert.ok(offers[0].props.role === "alert" || offers[0].props.role === "status");
+  assert.match(ctx.text(), /只停网页端，不影响桌面版/);
+  assert.equal(collectText(ctx.byAttr("data-dtb-web-compat-stop-apply")[0].children), "停止网页版服务并应用");
+  assert.equal(collectText(ctx.byAttr("data-dtb-web-compat-stop-cancel")[0].children), "取消");
+
+  // 取消清掉提示区，但保留错误文本
+  ctx.byAttr("data-dtb-web-compat-stop-cancel")[0].props.onClick();
+  await ctx.settle();
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-offer").length, 0);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-apply").length, 0);
+  assert.equal(ctx.text().includes("网页版服务正在运行（pid 321）…"), true);
+
+  // 再次被拒后，开始新的读计划也会清掉提示区
+  ctx.byAttr("data-dtb-web-compat-apply")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-apply").length, 1);
+  ctx.byAttr("data-dtb-web-compat-plan")[0].props.onClick();
+  await ctx.settle();
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-offer").length, 0);
+
+  // 再次被拒后点击「停止网页版服务并应用」
+  ctx.byAttr("data-dtb-web-compat-apply")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  const beforeStop = ctx.requests.length;
+  ctx.byAttr("data-dtb-web-compat-stop-apply")[0].props.onClick();
+  await flush();
+  const stopReq = ctx.requests.slice(beforeStop).find((request) => request.url.endsWith("/web-compat/apply"));
+  assert.ok(stopReq, "点击停止并应用重新 POST /web-compat/apply");
+  assert.equal(stopReq.init.method, "POST");
+  assert.deepEqual(JSON.parse(stopReq.init.body), { stopService: true });
+  assert.equal(stopReq.init.headers["content-type"], "application/json");
+  // 执行期间提示区保留并显示忙碌态
+  const busyButton = ctx.byAttr("data-dtb-web-compat-stop-apply")[0];
+  assert.equal(busyButton.props.disabled, true);
+  assert.equal(collectText(busyButton.children), "正在停止并应用…");
+  assert.equal(ctx.byAttr("data-dtb-web-compat-apply")[0].props.disabled, true);
+
+  // 200 成功后：notice 文案出现、刷新计划、提示区消失
+  assert.equal(typeof releaseStop, "function");
+  releaseStop();
+  await ctx.settle();
+  await ctx.settle();
+  await ctx.settle();
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-offer").length, 0);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-error").length, 0);
+  assert.equal(ctx.text().includes("已应用到网页版 profile；已隔离：demo-bad"), true);
+  assert.equal(
+    ctx.requests.slice(beforeStop).some((request) => request.url.endsWith("/web-compat/plan")),
+    true,
+    "停止并应用成功后刷新计划",
+  );
+  assert.equal(ctx.byAttr("data-dtb-web-compat-apply")[0].props.disabled, false);
+});
+
+test("WebCompatSection：其它 apply 失败（500 / 非 web-service-running 的 409）不显示停止服务并应用按钮", async (t) => {
+  let applyReply = { status: 500, body: { ok: false, code: "apply-failed", message: "内部错误" } };
+  let recoverReply = { status: 409, body: { ok: false, code: "web-service-running", message: "网页版服务正在运行（pid 88）" } };
+  const ctx = await setupEntry(t, "WebCompatSection", {}, (request) => {
+    if (request.url.endsWith("/web-compat/apply")) return applyReply;
+    if (request.url.endsWith("/web-compat/recover")) return recoverReply;
+    throw new Error("unexpected: " + request.url);
+  });
+
+  ctx.byAttr("data-dtb-web-compat-apply")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  assert.equal(ctx.text().includes("内部错误"), true);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-apply").length, 0);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-offer").length, 0);
+
+  applyReply = { status: 409, body: { ok: false, code: "needs-recover", message: "存在未恢复的失败事务" } };
+  ctx.byAttr("data-dtb-web-compat-apply")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  assert.equal(ctx.text().includes("存在未恢复的失败事务"), true);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-apply").length, 0);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-offer").length, 0);
+
+  // recover 的 409 即便 code 相同也不提供「停止网页版服务并应用」
+  ctx.byAttr("data-dtb-web-compat-recover")[0].props.onClick();
+  await ctx.settle();
+  await ctx.settle();
+  assert.equal(ctx.text().includes("网页版服务正在运行（pid 88）"), true);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-apply").length, 0);
+  assert.equal(ctx.byAttr("data-dtb-web-compat-stop-offer").length, 0);
+});
+
 test("WebCompatSection：应用请求网络/超时异常提示宿主可能仍在后台执行", async (t) => {
   const ctx = await setupEntry(t, "WebCompatSection", {}, (request) => {
     if (request.url.endsWith("/web-compat/apply")) throw new Error("timeout");

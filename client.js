@@ -649,6 +649,7 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState("");
       const [notice, setNotice] = React.useState("");
       const [busy, setBusy] = React.useState("");
+      const [stopOffer, setStopOffer] = React.useState(false);
       const aliveRef = React.useRef(true);
       React.useEffect(() => {
         aliveRef.current = true;
@@ -660,6 +661,7 @@ window.__ModuleLoader__.load({
       const loadPlan = React.useCallback(async () => {
         setBusy("plan");
         setError("");
+        setStopOffer(false);
         try {
           const res = await fetchJson(API_BASE + "/web-compat/plan", { cache: "no-store" });
           if (!aliveRef.current) return;
@@ -675,25 +677,35 @@ window.__ModuleLoader__.load({
         }
       }, []);
 
-      const runAction = React.useCallback(async (action) => {
-        setBusy(action);
+      const runAction = React.useCallback(async (action, options) => {
+        const stopService = options?.stopService === true;
+        setBusy(stopService ? "apply-stop" : action);
         setError("");
         setNotice("");
+        // 「停止网页版服务并应用」是对已出现提示区的跟进操作，执行期间保留提示区以显示忙碌态。
+        if (!stopService) setStopOffer(false);
         try {
           const res = await fetchJson(
             API_BASE + "/web-compat/" + action,
             {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: "{}",
+              body: stopService ? JSON.stringify({ stopService: true }) : "{}",
             },
             WEB_COMPAT_ACTION_TIMEOUT_MS,
           );
           if (!aliveRef.current) return;
           if (!res.ok || !isRecord(res.body) || res.body.ok !== true) {
             setError(webCompatErrorText(res));
+            setStopOffer(
+              action === "apply" &&
+                res.status === 409 &&
+                isRecord(res.body) &&
+                res.body.code === "web-service-running",
+            );
             return;
           }
+          setStopOffer(false);
           const body = res.body;
           if (action === "apply") {
             const quarantined = Array.isArray(body.quarantined)
@@ -770,6 +782,27 @@ window.__ModuleLoader__.load({
           }, busy === "recover" ? "正在恢复…" : "恢复上次失败"),
         ),
         error !== "" ? h("div", { className: "dtb-error", role: "alert", "data-dtb-web-compat-error": "1" }, error) : null,
+        stopOffer
+          ? h("div", { className: "dtb-warn", role: "status", "data-dtb-web-compat-stop-offer": "1" },
+              h("div", null, "可以停止网页版服务后应用（只停网页端，不影响桌面版）。"),
+              h("div", { className: "dtb-actions", style: { marginTop: "8px" } },
+                h("button", {
+                  type: "button",
+                  className: "dtb-btn dtb-primary",
+                  "data-dtb-web-compat-stop-apply": "1",
+                  disabled: busy !== "",
+                  onClick: () => void runAction("apply", { stopService: true }),
+                }, busy === "apply-stop" ? "正在停止并应用…" : "停止网页版服务并应用"),
+                h("button", {
+                  type: "button",
+                  className: "dtb-btn",
+                  "data-dtb-web-compat-stop-cancel": "1",
+                  disabled: busy !== "",
+                  onClick: () => setStopOffer(false),
+                }, "取消"),
+              ),
+            )
+          : null,
         notice !== "" ? h("p", { className: "dtb-state", "aria-live": "polite", "data-dtb-web-compat-notice": "1" }, notice) : null,
         plan !== null
           ? h("div", { "data-dtb-web-compat-result": "1" },
@@ -798,7 +831,7 @@ window.__ModuleLoader__.load({
                 ? h("p", { className: "dtb-note" }, "警告：" + warnings.filter((w) => typeof w === "string").join("；"))
                 : null,
               plan.hasChanges === true
-                ? h("p", { className: "dtb-note" }, "若网页版服务正在运行，应用会被拒绝；请先退出网页版服务（或使用 CLI 的 --stop-service）。")
+                ? h("p", { className: "dtb-note" }, "若网页版服务正在运行，应用会被拒绝，届时可一键停止网页版服务后应用（也可使用 CLI 的 --stop-service）。")
                 : null,
             )
           : null,
