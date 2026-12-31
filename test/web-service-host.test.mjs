@@ -71,7 +71,7 @@ function makeWebCtx(options = {}) {
   const agents = options.agents ?? [];
   const jobs = options.jobs ?? [];
   const origin = options.origin ?? "http://127.0.0.1:3080";
-  const entryUrl = options.entryUrl ?? origin + "/?token=web-token";
+  let entryUrl = options.entryUrl ?? origin + "/?token=web-token";
   const gateway = options.gateway;
   const webServer = {
     getOrigin: () => origin,
@@ -118,7 +118,16 @@ function makeWebCtx(options = {}) {
       });
     },
   };
-  return { ctx, routes, cleanups, exits, origin, entryUrl };
+  return { ctx, routes, cleanups, exits, origin, entryUrl, setEntryUrl: (value) => { entryUrl = value; } };
+}
+
+async function waitFor(predicate, timeoutMs = 1000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return predicate();
 }
 
 test("stepIdleExit：默认关不退出；未知信号不判定；必须见过在线页面；有活跃任务不退出", () => {
@@ -323,6 +332,44 @@ test("web 模式：停服请求文件被接受并触发优雅退出；force=fals
   await new Promise((resolve) => setTimeout(resolve, 40));
   assert.equal(requested.length, 1);
   assert.deepEqual(requested[0], { code: 0, reason: "stop-request" });
+});
+
+test("web 模式：初始无入口时由轮询定时器在入口可用后自动发布 web-service.json，dispose 后不再发布", async (t) => {
+  const dshHome = tmp(t);
+  const { ctx, cleanups, origin, setEntryUrl } = makeWebCtx({ entryUrl: "" });
+  apply(ctx, {}, {
+    dshHome,
+    hostPid: 333,
+    log: { info() {}, warn() {}, error() {}, debug() {} },
+    pollMs: 10,
+  });
+  t.after(() => {
+    for (const dispose of cleanups) if (typeof dispose === "function") dispose();
+  });
+
+  const statePath = webServiceStatePathFor(dshHome);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(existsSync(statePath), false, "入口未就绪前不应写状态文件");
+
+  const readyEntryUrl = origin + "/?token=web-token";
+  setEntryUrl(readyEntryUrl);
+  assert.equal(
+    await waitFor(() => existsSync(statePath), 1000),
+    true,
+    "轮询定时器应在入口可用后发布 web-service.json",
+  );
+  const state = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(state.entryUrl, readyEntryUrl);
+  assert.equal(state.origin, origin);
+  assert.equal(state.port, 3080);
+  assert.equal(state.pid, 333);
+
+  for (const dispose of cleanups) if (typeof dispose === "function") dispose();
+  cleanups.length = 0;
+  assert.equal(existsSync(statePath), false, "dispose 后应删除状态文件");
+  setEntryUrl(origin + "/?token=web-token-2");
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(existsSync(statePath), false, "dispose 后轮询不再发布 web-service.json");
 });
 
 test("web 模式：可选闲时退出默认关；开启后用 hasLiveClient + activeWork 判定并请求优雅退出", async (t) => {
