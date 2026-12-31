@@ -12,7 +12,7 @@ If there is active work, you will be asked to confirm first. Keep the plugin swi
 
 ## Open in Browser
 
-Opens the web version if it is already running (`http://127.0.0.1:3080`); otherwise starts it on demand. It does not stay resident and does not start with the system. The web version remains available after the desktop app exits. If startup fails or times out (about 70 seconds at most), the desktop entry is opened instead. Repeated clicks run the action only once.
+Opens the web version if it is already running (`http://127.0.0.1:3080`); otherwise starts it on demand. It does not stay resident and does not start with the system. The web version remains available after the desktop app exits. If startup fails or times out (about 70 seconds at most), the desktop entry is opened instead and a notification explains why. Repeated clicks run the action only once.
 
 To stop the web version: open the Tray Bridge page in the web settings and click **Exit web service**, or run `node scripts/web-service.mjs stop`.
 
@@ -32,7 +32,7 @@ If the page shows "needs re-enable", common causes are a plugin upgrade, missing
 
 ## Web plugin compatibility (optional)
 
-The **Web plugin compatibility** section on the plugin page supports reviewing the plan, applying it to the web version, and recovering from a failed attempt. See `docs/WEB-PROFILE-COMPAT.md` for details.
+The **Web plugin compatibility** section on the plugin page supports reviewing the plan, applying it to the web version, and recovering from a failed attempt. If the web service is running and blocks applying, click the 「停止网页版服务并应用」 (Stop Web Service and Apply) button in that section to stop only the web side and continue (the desktop app is not affected). See `docs/WEB-PROFILE-COMPAT.md` for details.
 
 ## Limitations
 
