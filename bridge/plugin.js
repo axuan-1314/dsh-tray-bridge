@@ -314,9 +314,8 @@ function handleOpenBrowser() {
   return openBrowserInFlight;
 }
 
-/** 网页版不可用回退桌面入口：写警告日志并静默通知（body 由调用方按情形给出），通知失败只警告。 */
-function notifyDesktopFallback(reason, body) {
-  bridgeLog.warn(LOG_PREFIX + " open-browser fell back to desktop entry: " + reason);
+/** 回退桌面入口：在入口成功打开后发静默通知（body 由调用方按情形给出），通知失败只警告。 */
+function notifyDesktopFallback(body) {
   try {
     new Notification({
       title: "DeepSeek Harness",
@@ -378,8 +377,10 @@ async function openBrowserOnce() {
     }
     return;
   }
+  let fallbackBody = null;
   if (target.kind === "desktop" && startError !== null) {
-    const fallbackBody =
+    bridgeLog.warn(LOG_PREFIX + " open-browser fell back to desktop entry: " + startError);
+    fallbackBody =
       entry.status === "unreachable"
         ? text(
             "网页版服务暂时无响应（未重复启动），已打开桌面入口。",
@@ -389,7 +390,6 @@ async function openBrowserOnce() {
             "启动网页版服务失败（" + startError + "），已打开桌面入口。",
             "could not start the web service (" + startError + "); opened the desktop entry instead.",
           );
-    notifyDesktopFallback(startError, fallbackBody);
   }
   try {
     bridgeLog.log(LOG_PREFIX + " open-browser -> " + target.kind + " " + target.origin);
@@ -398,7 +398,9 @@ async function openBrowserOnce() {
     notifyUnavailable(
       text("在浏览器打开失败（" + describeError(error) + "）。", "opening the browser failed (" + describeError(error) + ")."),
     );
+    return;
   }
+  if (fallbackBody !== null) notifyDesktopFallback(fallbackBody);
 }
 
 function describeStopResult(result) {
