@@ -314,16 +314,13 @@ function handleOpenBrowser() {
   return openBrowserInFlight;
 }
 
-/** 网页版不可用回退桌面入口：写警告日志并静默通知原因，通知失败只警告。 */
-function notifyDesktopFallback(reason) {
+/** 网页版不可用回退桌面入口：写警告日志并静默通知（body 由调用方按情形给出），通知失败只警告。 */
+function notifyDesktopFallback(reason, body) {
   bridgeLog.warn(LOG_PREFIX + " open-browser fell back to desktop entry: " + reason);
   try {
     new Notification({
       title: "DeepSeek Harness",
-      body: text(
-        "网页版服务不可用（" + reason + "），已打开桌面入口。",
-        "The web service is unavailable (" + reason + "); opened the desktop entry instead.",
-      ),
+      body,
       silent: true,
     }).show();
   } catch (error) {
@@ -382,7 +379,17 @@ async function openBrowserOnce() {
     return;
   }
   if (target.kind === "desktop" && startError !== null) {
-    notifyDesktopFallback(startError);
+    const fallbackBody =
+      entry.status === "unreachable"
+        ? text(
+            "网页版服务暂时无响应（未重复启动），已打开桌面入口。",
+            "the web service is temporarily not responding (not restarted); opened the desktop entry instead.",
+          )
+        : text(
+            "启动网页版服务失败（" + startError + "），已打开桌面入口。",
+            "could not start the web service (" + startError + "); opened the desktop entry instead.",
+          );
+    notifyDesktopFallback(startError, fallbackBody);
   }
   try {
     bridgeLog.log(LOG_PREFIX + " open-browser -> " + target.kind + " " + target.origin);
