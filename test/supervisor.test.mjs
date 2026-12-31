@@ -1,11 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createLog, loadConfig } from "../service/supervisor.mjs";
+import { createLog, loadConfig, previousLauncherState } from "../service/supervisor.mjs";
 
 const supervisorPath = fileURLToPath(new URL("../service/supervisor.mjs", import.meta.url));
 const LOG_MAX_BYTES = 256 * 1024;
@@ -33,11 +33,11 @@ function validConfig(dir, overrides = {}) {
   };
 }
 
-function runSupervisor(args, dshHome) {
+function runSupervisor(args, dshHome, timeout = 15000) {
   return spawnSync(process.execPath, [supervisorPath, ...args], {
     env: { ...process.env, DSH_HOME: dshHome },
     encoding: "utf8",
-    timeout: 8000,
+    timeout,
   });
 }
 
@@ -125,15 +125,84 @@ test("CLI：缺 --config 退出码 1，stderr 含用法，DSH_HOME 日志含 sta
   assert.match(logText, /usage: node service\/supervisor\.mjs/);
 });
 
-test("CLI：已有存活 supervisor 时退出码 0，日志记录且不覆盖 pid 文件", (t) => {
+test("previousLauncherState：none/dead/running/stale —— PID 复用判 stale，查询不可用保守按 running", () => {
+  const calls = [];
+  const verifyWith = (verdict) => (pid, marker) => {
+    calls.push([pid, marker]);
+    return verdict;
+  };
+  assert.equal(previousLauncherState({ previous: null }), "none");
+  assert.equal(previousLauncherState({ previous: { pid: 0 } }), "none");
+  assert.equal(previousLauncherState({ previous: { pid: "123" } }), "none");
+  assert.equal(previousLauncherState({ previous: { pid: 222 }, selfPid: 222 }), "none", "就是自己不算已有实例");
+  assert.equal(
+    previousLauncherState({ previous: { pid: 222 }, selfPid: 1, isAlive: () => false, verifyProcess: verifyWith(true) }),
+    "dead",
+  );
+  assert.equal(
+    previousLauncherState({ previous: { pid: 222 }, selfPid: 1, isAlive: () => true, verifyProcess: verifyWith(true) }),
+    "running",
+  );
+  assert.equal(
+    previousLauncherState({ previous: { pid: 222 }, selfPid: 1, isAlive: () => true, verifyProcess: verifyWith(null) }),
+    "running",
+    "查询不可用 null 保守按已运行",
+  );
+  assert.equal(
+    previousLauncherState({ previous: { pid: 222 }, selfPid: 1, isAlive: () => true, verifyProcess: verifyWith(undefined) }),
+    "running",
+    "查询不可用 undefined 保守按已运行",
+  );
+  assert.equal(
+    previousLauncherState({
+      previous: { pid: 222 },
+      selfPid: 1,
+      isAlive: () => true,
+      verifyProcess: () => {
+        throw new Error("powershell down");
+      },
+    }),
+    "running",
+    "身份校验抛出保守按已运行",
+  );
+  assert.equal(
+    previousLauncherState({ previous: { pid: 222 }, selfPid: 1, isAlive: () => true, verifyProcess: verifyWith(false) }),
+    "stale",
+    "PID 被无关进程复用 → 陈旧，继续启动",
+  );
+  assert.equal(calls.length, 4);
+  for (const call of calls) {
+    assert.deepEqual(call, [222, "supervisor.mjs"], "launcher 身份 marker 为 supervisor.mjs");
+  }
+});
+
+test("CLI：已有存活 supervisor 时退出码 0，日志记录且不覆盖 pid 文件", async (t) => {
   const dir = makeTempDir(t);
   const config = validConfig(dir);
   const configPath = writeJson(join(dir, "config.json"), config);
   const storageDir = join(config.dshHome, "tray-bridge");
   const supervisorFile = join(storageDir, "web-service-supervisor.json");
+  // 真实存活的 launcher 进程：命令行包含 supervisor.mjs，身份校验应返回 true。
+  const existingLauncher = spawn(
+    process.execPath,
+    ["-e", "setInterval(() => {}, 1e6)", supervisorPath],
+    { stdio: "ignore", windowsHide: true },
+  );
+  t.after(() => {
+    try {
+      existingLauncher.kill();
+    } catch {
+      /* 已退出 */
+    }
+  });
+  await new Promise((resolvePromise, rejectPromise) => {
+    existingLauncher.once("spawn", resolvePromise);
+    existingLauncher.once("error", rejectPromise);
+  });
+  assert.ok(Number.isInteger(existingLauncher.pid) && existingLauncher.pid > 0);
   const existing = {
     version: 1,
-    pid: process.pid,
+    pid: existingLauncher.pid,
     startedAt: "2026-01-01T00:00:00.000Z",
     dshHome: config.dshHome,
     origin: "http://127.0.0.1:3080",
@@ -146,6 +215,32 @@ test("CLI：已有存活 supervisor 时退出码 0，日志记录且不覆盖 pi
   const logText = readFileSync(join(storageDir, "web-service.log"), "utf8");
   assert.match(logText, /another web launcher is already running/);
   assert.deepEqual(JSON.parse(readFileSync(supervisorFile, "utf8")), existing, "原 supervisor.json 未被覆盖/删除");
+});
+
+test("CLI：陈旧 pid（测试运行器自身 pid）不误判为已运行，记 stale 日志并继续启动流程", (t) => {
+  const dir = makeTempDir(t);
+  const config = validConfig(dir);
+  const configPath = writeJson(join(dir, "config.json"), config);
+  const storageDir = join(config.dshHome, "tray-bridge");
+  const supervisorFile = join(storageDir, "web-service-supervisor.json");
+  const existing = {
+    version: 1,
+    pid: process.pid, // 存活但命令行不含 supervisor.mjs → 身份校验 false（PID 被复用）
+    startedAt: "2026-01-01T00:00:00.000Z",
+    dshHome: config.dshHome,
+    origin: "http://127.0.0.1:3080",
+  };
+  writeJson(supervisorFile, existing);
+
+  const result = runSupervisor(["--config", configPath], dir);
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.status, 1, "继续走到 installRoot 无 exe 的启动失败路径");
+  const logText = readFileSync(join(storageDir, "web-service.log"), "utf8");
+  assert.doesNotMatch(logText, /another web launcher is already running/);
+  assert.match(logText, /stale web launcher pid/);
+  assert.match(logText, /continuing startup/);
+  assert.match(logText, /cannot locate DSH install/);
+  assert.equal(existsSync(supervisorFile), false, "启动失败后清理自己写入的 supervisor.json");
 });
 
 test("CLI：合法 config 但 installRoot 无 exe 时退出码 1，清理 supervisor.json，日志含 cannot locate DSH install", (t) => {

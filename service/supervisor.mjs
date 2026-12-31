@@ -33,6 +33,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { processCommandMatches } from "../bridge/web-service-control.js";
 import {
   isLoopbackHostname,
   isPidAlive,
@@ -44,6 +45,7 @@ import { findDesktopExe } from "../lib/installer.js";
 import { redactWebEntryLine, resolveDshCli } from "./supervisor-lib.mjs";
 
 const LOG_MAX_BYTES = 256 * 1024;
+const SUPERVISOR_MARKER = "supervisor.mjs";
 
 function readJson(path) {
   try {
@@ -110,6 +112,39 @@ export function loadConfig(argv) {
   return config;
 }
 
+/**
+ * 判断 web-service-supervisor.json 记录的 previous launcher 是否仍在运行（纯函数，可注入判活/身份校验）：
+ *   "none"    = 没有记录 / pid 非法 / 就是自己；
+ *   "dead"    = pid 已不存活；
+ *   "stale"   = pid 存活但命令行不匹配 supervisor.mjs（PID 被无关进程复用）→ 记陈旧日志并继续启动；
+ *   "running" = pid 存活且身份匹配；查询不可用（null/undefined/抛出）也保守按已运行处理，避免双实例。
+ */
+export function previousLauncherState({
+  previous = null,
+  selfPid = process.pid,
+  isAlive = isPidAlive,
+  verifyProcess = processCommandMatches,
+} = {}) {
+  if (
+    previous === null ||
+    previous === undefined ||
+    !Number.isInteger(previous.pid) ||
+    previous.pid <= 0
+  ) {
+    return "none";
+  }
+  if (previous.pid === selfPid) return "none";
+  if (!isAlive(previous.pid)) return "dead";
+  let verdict;
+  try {
+    verdict = verifyProcess(previous.pid, SUPERVISOR_MARKER);
+  } catch {
+    verdict = null;
+  }
+  if (verdict === false) return "stale";
+  return "running";
+}
+
 function main() {
   const config = loadConfig(process.argv.slice(2));
   const statePath = webServiceStatePathFor(config.dshHome);
@@ -120,14 +155,18 @@ function main() {
   const origin = `http://${config.host}:${config.port}`;
 
   const previous = readJson(supervisorFile);
-  if (
-    previous !== null &&
-    Number.isInteger(previous.pid) &&
-    previous.pid !== process.pid &&
-    isPidAlive(previous.pid)
-  ) {
+  const previousState = previousLauncherState({
+    previous,
+    selfPid: process.pid,
+    isAlive: isPidAlive,
+    verifyProcess: processCommandMatches,
+  });
+  if (previousState === "running") {
     log.info(`another web launcher is already running (pid ${previous.pid}); exiting`);
     process.exit(0);
+  }
+  if (previousState === "stale") {
+    log.warn(`stale web launcher pid ${previous.pid} does not match ${SUPERVISOR_MARKER}; continuing startup`);
   }
   atomicWriteJson(supervisorFile, {
     version: 1,

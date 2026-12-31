@@ -24,7 +24,11 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { buildWebServiceWmiScript, runPowerShellEncoded } from "../bridge/web-service-control.js";
+import {
+  buildWebServiceWmiScript,
+  processCommandMatches,
+  runPowerShellEncoded,
+} from "../bridge/web-service-control.js";
 import {
   isPidAlive,
   parseWebServiceState,
@@ -44,6 +48,8 @@ import { resolveDshCli } from "../service/supervisor-lib.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = dirname(HERE);
 const SUPERVISOR_SCRIPT = join(REPO, "service", "supervisor.mjs");
+const SUPERVISOR_MARKER = "supervisor.mjs";
+const HOST_MARKER = "--profile web";
 const HOST = "127.0.0.1";
 
 const dshHome = () => resolveDshHomeFromEnv();
@@ -133,24 +139,69 @@ async function waitForReady(timeoutMs = 70_000) {
 }
 
 /**
+ * 已有 launcher 是否真的在运行（决定 startSupervisor 是否跳过启动）：
+ *   记录缺失/pid 非法/已不存活 → false；
+ *   身份校验 true → true（已运行，保留旧行为）；
+ *   身份校验 false（PID 已被无关进程复用）→ false（视为陈旧，继续启动新 launcher）；
+ *   身份校验 null/undefined/抛出（查询不可用）→ true（保守按已运行处理，维持旧行为）。
+ */
+export function supervisorAlreadyRunning({
+  supervisor = null,
+  isAlive = isPidAlive,
+  verifyProcess = processCommandMatches,
+} = {}) {
+  if (
+    supervisor === null ||
+    supervisor === undefined ||
+    !Number.isInteger(supervisor.pid) ||
+    supervisor.pid <= 0 ||
+    !isAlive(supervisor.pid)
+  ) {
+    return false;
+  }
+  let verdict;
+  try {
+    verdict = verifyProcess(supervisor.pid, SUPERVISOR_MARKER);
+  } catch {
+    verdict = null;
+  }
+  return verdict !== false;
+}
+
+/**
  * 拉起网页版 launcher 的唯一正确姿势：经 WMI Win32_Process.Create 让 WMI 提供程序
  * 代为创建 wscript 启动器。
  *
  * 为什么不能用普通 spawn：DSH 的工具命令跑在 Windows Job（KILL_ON_JOB_CLOSE）里，
  * 后代进程会继承这个 Job，DSH 正常退出/重启时会被连带终止。
  * WMI 创建的子进程不属于调用方 Job（用当前用户令牌），可跨 DSH 重启存活。
+ *
+ * 已有存活且身份匹配的 supervisor 时返回 false（已运行，cmdInstall 据此报错）；
+ * PID 被无关进程复用（身份校验 false）时视为陈旧，继续经 WMI 启动新 launcher。
+ * options 可注入 dshHome / isAlive / verifyProcess / runPowerShell 以便单测。
  */
-function startSupervisor() {
-  if (!existsSync(launcherPath())) throw new Error("缺少启动器 " + launcherPath() + "，请先 install");
-  const supervisor = readJson(supervisorFilePath());
-  if (supervisor !== null && isPidAlive(supervisor.pid)) return false;
+export function startSupervisor(options = {}) {
+  const home = typeof options.dshHome === "string" && options.dshHome.length > 0 ? options.dshHome : dshHome();
+  const launcher = webServiceLauncherPathFor(home);
+  if (!existsSync(launcher)) throw new Error("缺少启动器 " + launcher + "，请先 install");
+  const supervisor = readJson(webServiceSupervisorPathFor(home));
+  if (
+    supervisorAlreadyRunning({
+      supervisor,
+      isAlive: options.isAlive,
+      verifyProcess: options.verifyProcess,
+    })
+  ) {
+    return false;
+  }
   // 清掉上一次更新握手遗留的停服请求，避免新宿主一启动就退出。
   try {
-    rmSync(stopRequestPath(), { force: true });
+    rmSync(webServiceStopPathFor(home), { force: true });
   } catch {
     /* best-effort */
   }
-  const result = runPowerShellEncoded(buildWebServiceWmiScript(launcherPath()));
+  const execute = typeof options.runPowerShell === "function" ? options.runPowerShell : runPowerShellEncoded;
+  const result = execute(buildWebServiceWmiScript(launcher));
   if (result == null || result.status !== 0) {
     const detail = String(result?.stderr || result?.stdout || `powershell exit ${String(result?.status)}`).trim();
     throw new Error("WMI 启动 launcher 失败：" + detail);
@@ -158,17 +209,74 @@ function startSupervisor() {
   return true;
 }
 
-function stopSupervisor() {
-  const supervisor = readJson(supervisorFilePath());
-  if (supervisor !== null && isPidAlive(supervisor.pid)) {
-    run("taskkill.exe", ["/PID", String(supervisor.pid), "/T", "/F"]);
+/**
+ * 规划 stopSupervisor 的停止动作（纯函数，可注入判活/身份校验）：
+ *   候选顺序 supervisor.json（marker "supervisor.mjs"）→ web-service.json（marker "--profile web"），同 pid 只校验一次。
+ *   verified：存活且身份匹配（verdict true）→ 应 taskkill；
+ *   stale：存活但身份明确不匹配（verdict false，PID 已被无关进程复用）→ 不杀，仅清理陈旧状态文件；
+ *   unverifiable：存活但身份查询不可用（null/undefined/抛出）→ 不杀、不清理并报错。
+ * 不存活/缺省/非法 pid 不进入任何列表（其状态文件按陈旧文件清理）。
+ */
+export function planSupervisorStop({
+  supervisor = null,
+  state = null,
+  isAlive = isPidAlive,
+  verifyProcess = processCommandMatches,
+} = {}) {
+  const candidates = [
+    { pid: supervisor !== null && supervisor !== undefined ? supervisor.pid : null, marker: SUPERVISOR_MARKER },
+    { pid: state !== null && state !== undefined ? state.pid : null, marker: HOST_MARKER },
+  ];
+  const verified = [];
+  const stale = [];
+  const unverifiable = [];
+  const seen = new Set();
+  for (const { pid, marker } of candidates) {
+    if (!Number.isInteger(pid) || pid <= 0 || seen.has(pid) || !isAlive(pid)) continue;
+    seen.add(pid);
+    let verdict;
+    try {
+      verdict = verifyProcess(pid, marker);
+    } catch {
+      verdict = null;
+    }
+    if (verdict === true) verified.push(pid);
+    else if (verdict === false) stale.push(pid);
+    else unverifiable.push(pid); // null/undefined 及其它不可判定值 → 保守视为不可校验
   }
-  // 监督器意外不在时，按入口状态的 pid 兜底清理（taskkill /T 清理它自己 + 子进程）。
-  const state = readJson(webServiceStatePathFor(dshHome()));
-  if (state !== null && Number.isInteger(state.pid) && isPidAlive(state.pid)) {
-    run("taskkill.exe", ["/PID", String(state.pid), "/T", "/F"]);
+  return { verified, stale, unverifiable };
+}
+
+/**
+ * 停止网页版服务：只 taskkill 身份校验通过的 pid；PID 复用（false）不杀但清理陈旧状态文件；
+ * 身份查询不可用（null/undefined）时不杀、不清理状态文件并抛错（与 web-profile-compat stopWebService 一致）。
+ * options 可注入 dshHome / isAlive / verifyProcess / killPid 以便单测。
+ */
+export function stopSupervisor(options = {}) {
+  const home = typeof options.dshHome === "string" && options.dshHome.length > 0 ? options.dshHome : dshHome();
+  const supervisorFile = webServiceSupervisorPathFor(home);
+  const stateFile = webServiceStatePathFor(home);
+  const stopFile = webServiceStopPathFor(home);
+  const plan = planSupervisorStop({
+    supervisor: readJson(supervisorFile),
+    state: readJson(stateFile),
+    isAlive: options.isAlive,
+    verifyProcess: options.verifyProcess,
+  });
+  if (plan.unverifiable.length > 0) {
+    throw new Error(`无法校验网页版服务进程身份（pid ${plan.unverifiable.join(", ")}），未执行停止，也不清理状态文件`);
   }
-  for (const path of [supervisorFilePath(), webServiceStatePathFor(dshHome()), stopRequestPath()]) {
+  const killPid = typeof options.killPid === "function"
+    ? options.killPid
+    : (pid) => run("taskkill.exe", ["/PID", String(pid), "/T", "/F"]);
+  for (const pid of plan.verified) {
+    try {
+      killPid(pid);
+    } catch {
+      /* 终止失败仍继续清理状态文件（与旧行为一致） */
+    }
+  }
+  for (const path of [supervisorFile, stateFile, stopFile]) {
     try {
       rmSync(path, { force: true });
     } catch {

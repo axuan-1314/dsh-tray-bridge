@@ -6,8 +6,23 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { webServiceConfigPathFor, webServiceLauncherPathFor } from "../bridge/web-service-state.js";
-import { browserOpenSpec, cmdInstall, cmdOpen, encodeVbsLauncher } from "../scripts/web-service.mjs";
+import {
+  webServiceConfigPathFor,
+  webServiceLauncherPathFor,
+  webServiceStatePathFor,
+  webServiceStopPathFor,
+  webServiceSupervisorPathFor,
+} from "../bridge/web-service-state.js";
+import {
+  browserOpenSpec,
+  cmdInstall,
+  cmdOpen,
+  encodeVbsLauncher,
+  planSupervisorStop,
+  startSupervisor,
+  stopSupervisor,
+  supervisorAlreadyRunning,
+} from "../scripts/web-service.mjs";
 
 function tmpDir(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -167,6 +182,323 @@ test("⑥ encodeVbsLauncher：UTF-16 LE + BOM，中文文本可原样解码", ()
   assert.equal(buf[1], 0xfe, "次字节应为 UTF-16 LE BOM 0xFE");
   assert.equal(buf.length, 2 + text.length * 2);
   assert.equal(buf.subarray(2).toString("utf16le"), text);
+});
+
+test("⑧ planSupervisorStop：三态校验 —— true=verified、false=stale、null/undefined/抛出=unverifiable，同 pid 只校验一次", () => {
+  const alive = (set) => (pid) => set.has(pid);
+  const calls = [];
+  const verifyAll = (verdict) => (pid, marker) => {
+    calls.push([pid, marker]);
+    return verdict;
+  };
+  const both = { supervisor: { pid: 222 }, state: { pid: 111 } };
+  const bothAlive = alive(new Set([111, 222]));
+
+  assert.deepEqual(planSupervisorStop({ ...both, isAlive: bothAlive, verifyProcess: verifyAll(true) }), {
+    verified: [222, 111],
+    stale: [],
+    unverifiable: [],
+  });
+  assert.deepEqual(calls, [[222, "supervisor.mjs"], [111, "--profile web"]], "候选顺序 supervisor 在前、宿主在后");
+
+  calls.length = 0;
+  assert.deepEqual(planSupervisorStop({ ...both, isAlive: bothAlive, verifyProcess: verifyAll(false) }), {
+    verified: [],
+    stale: [222, 111],
+    unverifiable: [],
+  });
+  assert.deepEqual(calls, [[222, "supervisor.mjs"], [111, "--profile web"]]);
+
+  // 三态混合：supervisor=true、宿主=null
+  const mixedCalls = [];
+  assert.deepEqual(
+    planSupervisorStop({
+      ...both,
+      isAlive: bothAlive,
+      verifyProcess: (pid, marker) => {
+        mixedCalls.push([pid, marker]);
+        return pid === 222 ? true : null;
+      },
+    }),
+    { verified: [222], stale: [], unverifiable: [111] },
+  );
+  assert.deepEqual(mixedCalls, [[222, "supervisor.mjs"], [111, "--profile web"]]);
+
+  // 混合：supervisor=false（PID 复用）、宿主=true → 只杀宿主
+  assert.deepEqual(
+    planSupervisorStop({
+      ...both,
+      isAlive: bothAlive,
+      verifyProcess: (pid) => pid === 111,
+    }),
+    { verified: [111], stale: [222], unverifiable: [] },
+  );
+
+  // undefined / 抛出 → unverifiable（保守不可校验）
+  for (const verifyProcess of [
+    () => undefined,
+    () => {
+      throw new Error("powershell down");
+    },
+  ]) {
+    assert.deepEqual(
+      planSupervisorStop({ supervisor: { pid: 222 }, state: null, isAlive: alive(new Set([222])), verifyProcess }),
+      { verified: [], stale: [], unverifiable: [222] },
+    );
+  }
+
+  // 不存活/缺省/非法 pid 不进入任何列表，也不调用身份校验
+  let verifyCalls = 0;
+  assert.deepEqual(
+    planSupervisorStop({
+      supervisor: { pid: 222 },
+      state: { pid: "bad" },
+      isAlive: () => false,
+      verifyProcess: () => {
+        verifyCalls += 1;
+        return true;
+      },
+    }),
+    { verified: [], stale: [], unverifiable: [] },
+  );
+  assert.equal(verifyCalls, 0);
+  assert.deepEqual(planSupervisorStop({ supervisor: null, state: null }), {
+    verified: [],
+    stale: [],
+    unverifiable: [],
+  });
+
+  // supervisor 与宿主同 pid：只校验一次（supervisor 优先）
+  const dedupCalls = [];
+  assert.deepEqual(
+    planSupervisorStop({
+      supervisor: { pid: 333 },
+      state: { pid: 333 },
+      isAlive: alive(new Set([333])),
+      verifyProcess: (pid, marker) => {
+        dedupCalls.push([pid, marker]);
+        return false;
+      },
+    }),
+    { verified: [], stale: [333], unverifiable: [] },
+  );
+  assert.deepEqual(dedupCalls, [[333, "supervisor.mjs"]]);
+});
+
+test("⑨ stopSupervisor：仅杀身份校验通过的 pid；false 不杀但清陈旧文件；null 抛错且不杀不清理", (t) => {
+  const makeHome = () => {
+    const home = tmpDir(t, "dsh-tray-bridge-cli-stop-");
+    mkdirSync(join(home, "tray-bridge"), { recursive: true });
+    writeFileSync(webServiceSupervisorPathFor(home), JSON.stringify({ pid: 222 }));
+    writeFileSync(webServiceStatePathFor(home), JSON.stringify({ pid: 111 }));
+    writeFileSync(webServiceStopPathFor(home), JSON.stringify({ force: true }));
+    return home;
+  };
+  const remaining = (home) => ({
+    supervisor: existsSync(webServiceSupervisorPathFor(home)),
+    state: existsSync(webServiceStatePathFor(home)),
+    stop: existsSync(webServiceStopPathFor(home)),
+  });
+
+  // 全部 true → 全部杀掉并清文件
+  {
+    const home = makeHome();
+    const killed = [];
+    stopSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: () => true,
+      killPid: (pid) => killed.push(pid),
+    });
+    assert.deepEqual(killed, [222, 111]);
+    assert.deepEqual(remaining(home), { supervisor: false, state: false, stop: false });
+  }
+
+  // 全部 false（PID 复用）→ 不杀但清理陈旧状态文件
+  {
+    const home = makeHome();
+    const killed = [];
+    stopSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: () => false,
+      killPid: (pid) => killed.push(pid),
+    });
+    assert.deepEqual(killed, [], "PID 被无关进程复用不得 taskkill");
+    assert.deepEqual(remaining(home), { supervisor: false, state: false, stop: false });
+  }
+
+  // 混合：supervisor=false、宿主=true → 只杀宿主
+  {
+    const home = makeHome();
+    const killed = [];
+    stopSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: (pid) => pid === 111,
+      killPid: (pid) => killed.push(pid),
+    });
+    assert.deepEqual(killed, [111]);
+    assert.deepEqual(remaining(home), { supervisor: false, state: false, stop: false });
+  }
+
+  // 混合：supervisor=true、宿主=null → 抛错，不杀任何进程，也不清理状态文件
+  {
+    const home = makeHome();
+    const killed = [];
+    assert.throws(
+      () =>
+        stopSupervisor({
+          dshHome: home,
+          isAlive: () => true,
+          verifyProcess: (pid) => (pid === 222 ? true : null),
+          killPid: (pid) => killed.push(pid),
+        }),
+      /无法校验网页版服务进程身份.*111.*未执行停止/,
+    );
+    assert.deepEqual(killed, [], "不可校验时不得先杀已验证 pid");
+    assert.deepEqual(remaining(home), { supervisor: true, state: true, stop: true }, "不清理状态文件");
+  }
+
+  // 全部 null / undefined → 抛错且不清理
+  {
+    const home = makeHome();
+    const killed = [];
+    assert.throws(
+      () =>
+        stopSupervisor({
+          dshHome: home,
+          isAlive: () => true,
+          verifyProcess: () => undefined,
+          killPid: (pid) => killed.push(pid),
+        }),
+      /无法校验网页版服务进程身份（pid 222, 111）/,
+    );
+    assert.deepEqual(killed, []);
+    assert.deepEqual(remaining(home), { supervisor: true, state: true, stop: true });
+  }
+});
+
+test("⑩ supervisorAlreadyRunning / startSupervisor：true/null 视为已运行；false 视为陈旧并继续启动新 launcher", (t) => {
+  const markerCalls = [];
+  const verifyWith = (verdict) => (pid, marker) => {
+    markerCalls.push([pid, marker]);
+    return verdict;
+  };
+
+  assert.equal(supervisorAlreadyRunning({ supervisor: null }), false);
+  assert.equal(supervisorAlreadyRunning({ supervisor: { pid: 0 } }), false);
+  assert.equal(
+    supervisorAlreadyRunning({ supervisor: { pid: 222 }, isAlive: () => false, verifyProcess: () => true }),
+    false,
+  );
+  assert.equal(
+    supervisorAlreadyRunning({ supervisor: { pid: 222 }, isAlive: () => true, verifyProcess: verifyWith(true) }),
+    true,
+  );
+  assert.equal(
+    supervisorAlreadyRunning({ supervisor: { pid: 222 }, isAlive: () => true, verifyProcess: verifyWith(null) }),
+    true,
+    "查询不可用（null）保守按已运行",
+  );
+  assert.equal(
+    supervisorAlreadyRunning({ supervisor: { pid: 222 }, isAlive: () => true, verifyProcess: verifyWith(undefined) }),
+    true,
+    "查询不可用（undefined）保守按已运行",
+  );
+  assert.equal(
+    supervisorAlreadyRunning({
+      supervisor: { pid: 222 },
+      isAlive: () => true,
+      verifyProcess: () => {
+        throw new Error("powershell down");
+      },
+    }),
+    true,
+    "身份校验抛出保守按已运行",
+  );
+  assert.equal(
+    supervisorAlreadyRunning({ supervisor: { pid: 222 }, isAlive: () => true, verifyProcess: verifyWith(false) }),
+    false,
+    "PID 被复用 → 视为陈旧，不跳过启动",
+  );
+  assert.deepEqual(markerCalls[0], [222, "supervisor.mjs"], "supervisor 身份 marker 为 supervisor.mjs");
+
+  // startSupervisor：launcher 缺失报错
+  const emptyHome = tmpDir(t, "dsh-tray-bridge-cli-start-");
+  assert.throws(() => startSupervisor({ dshHome: emptyHome }), /缺少启动器/);
+
+  const home = tmpDir(t, "dsh-tray-bridge-cli-start-");
+  mkdirSync(join(home, "tray-bridge"), { recursive: true });
+  writeFileSync(webServiceLauncherPathFor(home), "vbs");
+  writeFileSync(webServiceSupervisorPathFor(home), JSON.stringify({ pid: 222 }));
+  writeFileSync(webServiceStopPathFor(home), JSON.stringify({ force: true }));
+
+  // 身份 true → 返回 false（已运行），不拉起 WMI、不动停服请求
+  let wmiCalls = 0;
+  assert.equal(
+    startSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: () => true,
+      runPowerShell: () => {
+        wmiCalls += 1;
+        return { status: 0, stdout: "1" };
+      },
+    }),
+    false,
+  );
+  assert.equal(wmiCalls, 0);
+  assert.equal(existsSync(webServiceStopPathFor(home)), true, "已运行时不清停服请求");
+
+  // 身份 null → 保守按已运行
+  assert.equal(
+    startSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: () => null,
+      runPowerShell: () => {
+        wmiCalls += 1;
+        return { status: 0, stdout: "1" };
+      },
+    }),
+    false,
+  );
+  assert.equal(wmiCalls, 0);
+
+  // 身份 false（PID 复用）→ 视为陈旧，清旧停服请求并真正拉起新 launcher
+  const scripts = [];
+  assert.equal(
+    startSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: () => false,
+      runPowerShell: (script) => {
+        scripts.push(script);
+        return { status: 0, stdout: "4242" };
+      },
+    }),
+    true,
+  );
+  assert.equal(scripts.length, 1);
+  assert.match(scripts[0], /Win32_Process -MethodName Create/);
+  assert.equal(existsSync(webServiceStopPathFor(home)), false, "陈旧 pid 继续启动前清掉旧停服请求");
+
+  // 没有 supervisor 记录（None）也会正常拉起
+  rmSync(webServiceSupervisorPathFor(home), { force: true });
+  assert.equal(
+    startSupervisor({
+      dshHome: home,
+      isAlive: () => true,
+      verifyProcess: () => true,
+      runPowerShell: () => {
+        wmiCalls += 1;
+        return { status: 0, stdout: "1" };
+      },
+    }),
+    true,
+  );
+  assert.equal(wmiCalls, 1);
 });
 
 test("⑦ cmdInstall：生成 VBS 启动器为 UTF-16 LE + BOM，含非 ASCII 配置路径", async (t) => {
