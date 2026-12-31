@@ -12,8 +12,9 @@
 //                 → 先拉起主窗口 → POST {origin}/api/dsh-tray-bridge/tray/action
 //                 （token）→ host 入队 → client 轮询取走 → uiWorkspace.startSession。
 //   open-browser  优先 <DSH_HOME>/tray-bridge/web-service.json 的按需网页版入口
-//                 （pid 活 + HTTP 探活；没有就按需拉起一次）；启动失败才回退到
-//                 shell-bridge.json 的 state.guiUrl（官方 webserver/entry-url）。
+//                 （pid 活 + HTTP 探活；没有就按需拉起一次）；启动失败或宽限后
+//                 仍无响应才回退到 shell-bridge.json 的 state.guiUrl（官方
+//                 webserver/entry-url），回退时发静默通知说明原因。
 //   restart       武装重启意图 → app.quit()；will-quit 真正退出时才 app.relaunch()，
 //                 所以取消确认不会把下一次「退出」变成「重启」（见 restart-intent.js）。
 //
@@ -313,6 +314,23 @@ function handleOpenBrowser() {
   return openBrowserInFlight;
 }
 
+/** 网页版不可用回退桌面入口：写警告日志并静默通知原因，通知失败只警告。 */
+function notifyDesktopFallback(reason) {
+  bridgeLog.warn(LOG_PREFIX + " open-browser fell back to desktop entry: " + reason);
+  try {
+    new Notification({
+      title: "DeepSeek Harness",
+      body: text(
+        "网页版服务不可用（" + reason + "），已打开桌面入口。",
+        "The web service is unavailable (" + reason + "); opened the desktop entry instead.",
+      ),
+      silent: true,
+    }).show();
+  } catch (error) {
+    bridgeLog.warn(LOG_PREFIX + " desktop fallback notification failed", error);
+  }
+}
+
 async function openBrowserOnce() {
   let entry = await readWebServiceEntry();
   if (entry.status === "unreachable") {
@@ -362,6 +380,9 @@ async function openBrowserOnce() {
       );
     }
     return;
+  }
+  if (target.kind === "desktop" && startError !== null) {
+    notifyDesktopFallback(startError);
   }
   try {
     bridgeLog.log(LOG_PREFIX + " open-browser -> " + target.kind + " " + target.origin);
