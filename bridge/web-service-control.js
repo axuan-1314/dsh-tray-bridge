@@ -72,20 +72,25 @@ export function buildWebServiceWmiScript(launcherPath) {
   ].join("; ");
 }
 
+/** 共享的 PowerShell 参数数组：隐藏无配置非交互窗口，脚本以 UTF-16LE base64 经 -EncodedCommand 传入。 */
+export function powerShellEncodedArgs(script) {
+  return [
+    "-NoProfile",
+    "-NonInteractive",
+    "-WindowStyle",
+    "Hidden",
+    "-EncodedCommand",
+    Buffer.from(script, "utf16le").toString("base64"),
+  ];
+}
+
 /** 以 -EncodedCommand 运行 PowerShell（隐藏窗口、20s 超时）；scripts/web-service.mjs 复用。 */
 export function runPowerShellEncoded(script) {
-  return spawnSync(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-WindowStyle",
-      "Hidden",
-      "-EncodedCommand",
-      Buffer.from(script, "utf16le").toString("base64"),
-    ],
-    { encoding: "utf8", windowsHide: true, timeout: 20_000 },
-  );
+  return spawnSync("powershell.exe", powerShellEncodedArgs(script), {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 20_000,
+  });
 }
 
 /** 异步 PowerShell：不阻塞 Electron 主进程事件循环。 */
@@ -93,14 +98,7 @@ export function runPowerShellEncodedAsync(script, timeoutMs = 20_000) {
   return new Promise((resolve) => {
     execFile(
       "powershell.exe",
-      [
-        "-NoProfile",
-        "-NonInteractive",
-        "-WindowStyle",
-        "Hidden",
-        "-EncodedCommand",
-        Buffer.from(script, "utf16le").toString("base64"),
-      ],
+      powerShellEncodedArgs(script),
       { encoding: "utf8", windowsHide: true, timeout: timeoutMs },
       (error, stdout, stderr) => {
         if (error) {
@@ -183,29 +181,136 @@ export function processCommandMatches(pid, marker, deps = {}) {
   const run = deps !== null && typeof deps === "object" && typeof deps.spawnSync === "function"
     ? deps.spawnSync
     : spawnSync;
-  const result = run(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-WindowStyle",
-      "Hidden",
-      "-EncodedCommand",
-      Buffer.from(script, "utf16le").toString("base64"),
-    ],
-    { encoding: "utf8", windowsHide: true, timeout: 5000 },
-  );
+  const result = run("powershell.exe", powerShellEncodedArgs(script), {
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 5000,
+  });
   if (result.error !== undefined || result.status !== 0) return null;
   const line = String(result.stdout ?? "");
   return line.length > 0 && line.toLowerCase().includes(marker.toLowerCase());
 }
 
+/** 批量查询脚本：单次 Get-CimInstance 取回全部 pid 的命令行并 base64 输出（协议见 processCommandsMatch）。 */
+function buildProcessCommandsQueryScript(pids) {
+  const filter = pids.map((pid) => "ProcessId=" + String(pid)).join(" OR ");
+  return (
+    "$ErrorActionPreference = 'Stop'; try { " +
+    "$procs = @(Get-CimInstance Win32_Process -Filter '" + filter + "' -ErrorAction Stop); " +
+    "foreach ($targetPid in @(" + pids.join(",") + ")) { " +
+    "$p = @($procs | Where-Object { $_.ProcessId -eq $targetPid }); " +
+    "if ($p.Count -eq 0) { [Console]::Out.WriteLine(\"$targetPid`tmissing\") } " +
+    "elseif ($p[0].CommandLine) { $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes([string]$p[0].CommandLine)); [Console]::Out.WriteLine(\"$targetPid`tok`t$b64\") } " +
+    "else { [Console]::Out.WriteLine(\"$targetPid`tnoread\") } " +
+    "} " +
+    "} catch { exit 1 }"
+  );
+}
+
+/**
+ * 解析批量输出（每 pid 一行）：
+ *   <pid>\tmissing            → { kind: "missing" }
+ *   <pid>\tok\t<base64(utf8)> → { kind: "ok", commandLine }
+ *   <pid>\tnoread             → null（进程存在但 CommandLine 不可读）
+ * 缺行/重复行/格式非法（含非法 base64、空命令行）→ null；未知 pid 行直接忽略。
+ */
+function parseProcessCommandLines(stdout, pids) {
+  const records = new Map(pids.map((pid) => [pid, null]));
+  const pidSet = new Set(pids);
+  const seen = new Set();
+  for (const line of String(stdout ?? "").split(/\r?\n/)) {
+    if (line.length === 0) continue;
+    const parts = line.split("\t");
+    const pid = Number(parts[0]);
+    if (!Number.isInteger(pid) || !pidSet.has(pid)) continue;
+    if (seen.has(pid)) {
+      records.set(pid, null); // 同一 pid 重复输出：解析异常，不能任选一条采信
+      continue;
+    }
+    seen.add(pid);
+    if (parts.length === 2 && parts[1] === "missing") {
+      records.set(pid, { kind: "missing" });
+      continue;
+    }
+    if (parts.length === 3 && parts[1] === "ok") {
+      const encoded = parts[2];
+      if (encoded.length === 0 || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+        records.set(pid, null); // 非法 base64：解析异常
+        continue;
+      }
+      const commandLine = Buffer.from(encoded, "base64").toString("utf8");
+      if (commandLine.length === 0) {
+        records.set(pid, null); // 空命令行等价于不可读
+        continue;
+      }
+      records.set(pid, { kind: "ok", commandLine });
+      continue;
+    }
+    records.set(pid, null); // noread 或未知格式：不可读/解析异常都不能误判身份
+  }
+  // 未出现的 pid 保持 null：缺行说明输出不完整，无法确认进程状态。
+  return records;
+}
+
+/** 单次 PowerShell 批量查询：返回 Map<pid, null | { kind: "missing" } | { kind: "ok", commandLine }>。 */
+function queryProcessCommandLines(pids, deps) {
+  const records = new Map(pids.map((pid) => [pid, null]));
+  const run = deps !== null && typeof deps === "object" && typeof deps.spawnSync === "function"
+    ? deps.spawnSync
+    : spawnSync;
+  let result;
+  try {
+    result = run("powershell.exe", powerShellEncodedArgs(buildProcessCommandsQueryScript(pids)), {
+      encoding: "utf8",
+      windowsHide: true,
+      timeout: 5000,
+    });
+  } catch {
+    return records;
+  }
+  if (result == null || result.error !== undefined || result.status !== 0) return records;
+  return parseProcessCommandLines(String(result.stdout ?? ""), pids);
+}
+
+/**
+ * 批量版 processCommandMatches：一次 spawnSync 查询全部有效 pid，返回与 queries 等长的三态数组，
+ * 逐项语义与单 pid 版本完全一致（true=命令行含 marker（大小写不敏感），false=不存在/不匹配/非法入参，
+ * null=查询不可用或进程存在但 CommandLine 不可读）。
+ * 非法项（pid 非正整数或 marker 为空串）直接 false 且不参与查询；没有任何有效 query 时不 spawn。
+ * exit 非 0 / spawn error / 超时 → 所有有效项 null；有效 pid 缺行、重复行、行格式异常 → 该项 null。
+ * deps.spawnSync 可注入以便单测（签名同 child_process.spawnSync）。
+ */
+export function processCommandsMatch(queries, deps = {}) {
+  const entries = (Array.isArray(queries) ? queries : []).map((query) => {
+    const pid = query !== null && typeof query === "object" ? query.pid : undefined;
+    const marker = query !== null && typeof query === "object" ? query.marker : undefined;
+    const valid = Number.isInteger(pid) && pid > 0 && typeof marker === "string" && marker.length > 0;
+    return { pid, marker, valid };
+  });
+  const validPids = [];
+  for (const entry of entries) {
+    if (entry.valid && !validPids.includes(entry.pid)) validPids.push(entry.pid);
+  }
+  if (validPids.length === 0) return entries.map(() => false);
+
+  const records = queryProcessCommandLines(validPids, deps);
+  return entries.map(({ pid, marker, valid }) => {
+    if (!valid) return false;
+    const record = records.get(pid);
+    if (record === null || record === undefined) return null;
+    if (record.kind === "missing") return false;
+    if (record.kind === "ok") return record.commandLine.toLowerCase().includes(marker.toLowerCase());
+    return null;
+  });
+}
+
 /**
  * 同步停掉网页版服务：先写停服请求等优雅退出，超时才 taskkill 兜底，并清理状态文件。
  * 只在 DSH 桌面更新握手（quitAndInstall 之前）调用——这是唯一自动停服时机。
- * 停服/杀进程前先校验 PID 身份（防止 PID 复用误杀）：verifyProcess(pid, marker) 返回
- * true=匹配、false=明确不匹配（PID 已复用）、null/undefined=查询不可用（保留状态文件、
- * 不发停服也不杀，交给下次握手/人工处理）。
+ * 停服/杀进程前先校验 PID 身份（防止 PID 复用误杀）：返回 true=匹配、false=明确不匹配
+ * （PID 已复用）、null/undefined=查询不可用（保留状态文件、不发停服也不杀，交给下次握手/人工处理）。
+ * 默认对存活去重候选只做一次批量查询（processCommandsMatch，可用 options.verifyProcesses 注入）；
+ * 传入 options.verifyProcess 时保持逐候选调用 verifyProcess(pid, marker)。
  * @returns {{ requested: boolean, graceful: boolean, targetPids: number[], killedPids: number[], remainingPids: number[] }}
  */
 export function requestGracefulStopSync(options = {}) {
@@ -219,7 +324,6 @@ export function requestGracefulStopSync(options = {}) {
   const sleep = typeof options.sleep === "function" ? options.sleep : sleepSync;
   const kill = typeof options.kill === "function" ? options.kill : killPidTree;
   const now = typeof options.now === "function" ? options.now : Date.now;
-  const verifyProcess = typeof options.verifyProcess === "function" ? options.verifyProcess : processCommandMatches;
   const graceMs = Number.isFinite(options.graceMs) && options.graceMs >= 0 ? options.graceMs : DEFAULT_GRACE_MS;
   const pollMs = Number.isFinite(options.pollMs) && options.pollMs > 0 ? options.pollMs : DEFAULT_POLL_MS;
   const settleSteps = Number.isFinite(options.settleSteps) && options.settleSteps >= 0
@@ -235,17 +339,42 @@ export function requestGracefulStopSync(options = {}) {
   ];
   const targetPids = [];
   let hadUnverifiable = false;
-  for (const { pid, marker } of candidates) {
-    if (pid === null || targetPids.includes(pid) || !isAlive(pid)) continue;
-    let verdict;
-    try {
-      verdict = verifyProcess(pid, marker);
-    } catch {
-      verdict = null;
+  if (typeof options.verifyProcess === "function") {
+    // 注入逐候选校验（现有调用/单测路径）：每个候选单独调用 verifyProcess(pid, marker)。
+    for (const { pid, marker } of candidates) {
+      if (pid === null || targetPids.includes(pid) || !isAlive(pid)) continue;
+      let verdict;
+      try {
+        verdict = options.verifyProcess(pid, marker);
+      } catch {
+        verdict = null;
+      }
+      if (verdict === true) targetPids.push(pid);
+      else if (verdict === null || verdict === undefined) hadUnverifiable = true;
+      // verdict === false：明确不是我们的进程（PID 被复用），不加入目标
     }
-    if (verdict === true) targetPids.push(pid);
-    else if (verdict === null || verdict === undefined) hadUnverifiable = true;
-    // verdict === false：明确不是我们的进程（PID 被复用），不加入目标
+  } else {
+    // 默认路径：对存活且去重的候选（supervisor 在前、宿主在后）一次批量查询。
+    const verifyProcesses = typeof options.verifyProcesses === "function" ? options.verifyProcesses : processCommandsMatch;
+    const pending = [];
+    for (const { pid, marker } of candidates) {
+      if (pid === null || pending.some((candidate) => candidate.pid === pid) || !isAlive(pid)) continue;
+      pending.push({ pid, marker });
+    }
+    if (pending.length > 0) {
+      let verdicts = null;
+      try {
+        verdicts = verifyProcesses(pending.map(({ pid, marker }) => ({ pid, marker })));
+      } catch {
+        verdicts = null; // 批量校验抛错 → 全部按 null（不可校验）处理
+      }
+      pending.forEach(({ pid }, index) => {
+        const verdict = Array.isArray(verdicts) ? verdicts[index] : null;
+        if (verdict === true) targetPids.push(pid);
+        else if (verdict === null || verdict === undefined) hadUnverifiable = true;
+        // verdict === false：明确不是我们的进程（PID 被复用），不加入目标
+      });
+    }
   }
 
   const cleanupFiles = () => {
