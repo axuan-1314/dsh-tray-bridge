@@ -47,8 +47,8 @@
         "zh": "归档管理"
       },
       "description": {
-        "en": "DeepSeek Harness archive management plugin: archive list, search, restore, trash (soft delete, restore, permanent delete, empty, batch move), and orphan record cleanup.",
-        "zh": "DeepSeek Harness 归档管理插件：归档列表、搜索、恢复、回收站（软删/还原/永久删除/清空/批量移入）与孤儿记录清理。"
+        "en": "DeepSeek Harness archive management plugin: archived session list, search, restore, trash (including search and detail preview), and missing-log record cleanup.",
+        "zh": "DeepSeek Harness 归档管理插件：归档会话列表、搜索、恢复、回收站（含搜索与详情预览）与日志缺失记录清理。"
       },
       "author": "axuan-1314",
       "homepage": "https://github.com/axuan-1314/dsh-archive-manager#readme",
@@ -56,6 +56,18 @@
         "url": "https://github.com/axuan-1314/dsh-archive-manager"
       },
       "versions": [
+        {
+          "version": "0.3.10",
+          "publishTimestamp": 1798741831,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/axuan-1314/dsh-archive-manager",
+            "commit": "ab472fca7e32b5d34cc9580f07db377725e52175"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-0 <0.4.0 || >=0.4.0-0 <0.5.0-0"
+          }
+        },
         {
           "version": "0.3.7",
           "publishTimestamp": 1797517191,
