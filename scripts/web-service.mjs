@@ -42,6 +42,7 @@ import {
   webServiceStopPathFor,
   webServiceSupervisorPathFor,
 } from "../bridge/web-service-state.js";
+import { isDirectRun } from "../lib/cli-entry.js";
 import { resolveInstallRoot as detectInstallRoot } from "../lib/installer.js";
 import { resolveDshCli } from "../service/supervisor-lib.mjs";
 
@@ -543,10 +544,7 @@ async function main() {
   }
 }
 
-const isDirectRun =
-  process.argv[1] !== undefined &&
-  resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
-if (isDirectRun) {
+if (isDirectRun(import.meta.url)) {
   main().catch((error) => {
     console.error("dsh-web-service: " + (error instanceof Error ? error.message : String(error)));
     process.exitCode = 1;

@@ -14,10 +14,9 @@
 // lock.json、transaction/ 单槽事务、overlay/ 本地 overlay bundle）。
 // ═══════════════════════════════════════════════════════════════════════════════
 
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { isDirectRun } from "../lib/cli-entry.js";
 import { resolveInstallRoot } from "../lib/installer.js";
 import { resolveDshHome } from "../lib/journal.js";
 import { apply, plan, recover, status } from "../lib/web-profile-compat/index.js";
@@ -242,9 +241,7 @@ export async function runCli(argv = process.argv.slice(2), deps = {}) {
   }
 }
 
-const HERE = fileURLToPath(import.meta.url);
-const invoked = process.argv[1] ? resolve(process.argv[1]).toLowerCase() : "";
-if (invoked !== "" && invoked === resolve(HERE).toLowerCase()) {
+if (isDirectRun(import.meta.url)) {
   runCli(process.argv.slice(2)).then(
     (code) => {
       process.exitCode = code;

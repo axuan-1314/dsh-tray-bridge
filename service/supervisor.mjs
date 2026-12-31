@@ -29,8 +29,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 
 import { processCommandMatches } from "../bridge/web-service-control.js";
@@ -41,6 +40,7 @@ import {
   webServiceLogPathFor,
   webServiceStatePathFor,
 } from "../bridge/web-service-state.js";
+import { isDirectRun } from "../lib/cli-entry.js";
 import { findDesktopExe } from "../lib/installer.js";
 import { redactWebEntryLine, resolveDshCli } from "./supervisor-lib.mjs";
 
@@ -318,9 +318,7 @@ function fallbackLogPath() {
 }
 
 // ── CLI 入口（被 spawn 时）。import 模块做测试不会触发 main / 写日志。 ──────────
-const HERE = fileURLToPath(import.meta.url);
-const invoked = process.argv[1] ? resolve(process.argv[1]).toLowerCase() : "";
-if (invoked !== "" && invoked === resolve(HERE).toLowerCase()) {
+if (isDirectRun(import.meta.url)) {
   try {
     main();
   } catch (error) {
